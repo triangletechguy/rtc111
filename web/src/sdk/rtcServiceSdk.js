@@ -71,6 +71,8 @@ export const RTC_YOUTUBE_ROOM_PERMISSIONS = [
 
 export async function createRtcToken({
   apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  appId,
+  appKey,
   roomId,
   userId,
   role = "publisher",
@@ -80,6 +82,8 @@ export async function createRtcToken({
   return requestJson(`${apiUrl}/rtc-token`, {
     method: "POST",
     body: {
+      ...(appId ? { appId } : {}),
+      ...(appKey ? { appKey } : {}),
       ...(roomId ? { roomId } : {}),
       ...(userId ? { userId } : {}),
       role,
@@ -104,12 +108,226 @@ export async function getRtcHealth({
   return requestJson(`${apiUrl}/health`);
 }
 
+export async function createAdminSession({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  email,
+  password,
+} = {}) {
+  return requestJson(`${apiUrl}/admin/session`, {
+    method: "POST",
+    body: {
+      email,
+      password,
+    },
+  });
+}
+
+export async function getAdminProfile({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+} = {}) {
+  return requestJson(`${apiUrl}/admin/profile`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function updateAdminProfile({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  email,
+  currentPassword,
+  password,
+} = {}) {
+  return requestJson(`${apiUrl}/admin/profile`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      email,
+      currentPassword,
+      password,
+    },
+  });
+}
+
 export async function getAdminBilling({
   apiUrl = RTC_DEFAULT_SIGNALING_URL,
   adminKey = RTC_DEFAULT_ADMIN_KEY,
 } = {}) {
   return requestJson(`${apiUrl}/admin/billing/companies`, {
     headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function getAdminBillingPackages({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+} = {}) {
+  return requestJson(`${apiUrl}/admin/billing/packages`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function saveAdminBillingPackage({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  id,
+  packageId,
+  name,
+  description,
+  includedMinutes,
+  ratePerMinute,
+  currency = "USD",
+} = {}) {
+  const path = packageId
+    ? `/admin/billing/packages/${encodeURIComponent(packageId)}`
+    : "/admin/billing/packages";
+
+  return requestJson(`${apiUrl}${path}`, {
+    method: packageId ? "PATCH" : "POST",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      name,
+      description,
+      ...(id || packageId ? { id: id || packageId } : {}),
+      included_minutes: includedMinutes,
+      rate_per_minute: ratePerMinute,
+      currency,
+    },
+  });
+}
+
+export async function deleteAdminBillingPackage({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  packageId,
+} = {}) {
+  if (!packageId) {
+    throw new Error("packageId is required");
+  }
+
+  return requestJson(`${apiUrl}/admin/billing/packages/${encodeURIComponent(packageId)}`, {
+    method: "DELETE",
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function getAdminMonitoring({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+} = {}) {
+  return requestJson(`${apiUrl}/admin/monitoring`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function getSdkDownloads({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+} = {}) {
+  return requestJson(`${apiUrl}/sdk-downloads`);
+}
+
+export async function uploadAdminSdkDownload({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  downloadId,
+  file,
+  bytes,
+  fileName,
+  contentType,
+} = {}) {
+  if (!downloadId) {
+    throw new Error("downloadId is required");
+  }
+
+  const uploadBytes = bytes ?? await file?.arrayBuffer?.();
+  const resolvedFileName = fileName || file?.name || `${downloadId}-sdk`;
+
+  if (!uploadBytes) {
+    throw new Error("SDK file is required");
+  }
+
+  let response;
+
+  try {
+    response = await fetch(`${apiUrl}/admin/sdk-downloads/${encodeURIComponent(downloadId)}`, {
+      method: "PUT",
+      headers: {
+        ...getAdminHeaders(adminKey),
+        "Content-Type": contentType || file?.type || "application/octet-stream",
+        "X-SDK-File-Name": resolvedFileName,
+      },
+      body: uploadBytes,
+    });
+  } catch (error) {
+    throw new Error(
+      `Unable to reach RTC API at ${getUrlOrigin(apiUrl)}. Start the backend or set VITE_SIGNALING_URL. ${getErrorMessage(error)}`,
+    );
+  }
+
+  if (!response.ok) {
+    const message = await readErrorResponse(response);
+    throw new Error(message || `Request failed with ${response.status}`);
+  }
+
+  return response.json();
+}
+
+export async function addAdminCompanyMinutes({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  companyId,
+  minutes,
+  note,
+} = {}) {
+  if (!companyId) {
+    throw new Error("companyId is required");
+  }
+
+  return requestJson(`${apiUrl}/admin/billing/companies/${encodeURIComponent(companyId)}/minutes`, {
+    method: "POST",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      minutes,
+      note,
+    },
+  });
+}
+
+export async function updateAdminCompanyPackage({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  companyId,
+  billingPackageId,
+} = {}) {
+  if (!companyId) {
+    throw new Error("companyId is required");
+  }
+
+  return requestJson(`${apiUrl}/admin/billing/companies/${encodeURIComponent(companyId)}/package`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      billing_package_id: billingPackageId,
+    },
+  });
+}
+
+export async function updateAdminCompanyService({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  companyId,
+  status,
+} = {}) {
+  if (!companyId) {
+    throw new Error("companyId is required");
+  }
+
+  return requestJson(`${apiUrl}/admin/billing/companies/${encodeURIComponent(companyId)}/service`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      status,
+    },
   });
 }
 
@@ -136,6 +354,112 @@ export async function getAdminApps({
   });
 }
 
+export async function getAdminDevelopers({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+} = {}) {
+  return requestJson(`${apiUrl}/api/admin/developers`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function createAdminDeveloper({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  developer,
+} = {}) {
+  return requestJson(`${apiUrl}/api/admin/developers`, {
+    method: "POST",
+    headers: getAdminHeaders(adminKey),
+    body: developer,
+  });
+}
+
+export async function updateAdminDeveloper({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  developerId,
+  developer,
+} = {}) {
+  if (!developerId) {
+    throw new Error("developerId is required");
+  }
+
+  return requestJson(`${apiUrl}/api/admin/developers/${encodeURIComponent(developerId)}`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: developer,
+  });
+}
+
+export async function getDashboardAdminUsers({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+} = {}) {
+  return requestJson(`${apiUrl}/api/admin/admin-users`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function createDashboardAdminUser({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  adminUser,
+} = {}) {
+  return requestJson(`${apiUrl}/api/admin/admin-users`, {
+    method: "POST",
+    headers: getAdminHeaders(adminKey),
+    body: adminUser,
+  });
+}
+
+export async function updateDashboardAdminUser({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  adminUserId,
+  adminUser,
+} = {}) {
+  if (!adminUserId) throw new Error("adminUserId is required");
+
+  return requestJson(`${apiUrl}/api/admin/admin-users/${encodeURIComponent(adminUserId)}`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: adminUser,
+  });
+}
+
+export async function getAdminDashboardRecords({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  type,
+} = {}) {
+  const query = type ? `?type=${encodeURIComponent(type)}` : "";
+
+  return requestJson(`${apiUrl}/api/admin/dashboard-records${query}`, {
+    headers: getAdminHeaders(adminKey),
+  });
+}
+
+export async function saveAdminDashboardRecord({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  type,
+  title,
+  status = "active",
+  values = {},
+} = {}) {
+  return requestJson(`${apiUrl}/api/admin/dashboard-records`, {
+    method: "POST",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      type,
+      title,
+      status,
+      values,
+    },
+  });
+}
+
 export async function getAdminApp({
   apiUrl = RTC_DEFAULT_SIGNALING_URL,
   adminKey = RTC_DEFAULT_ADMIN_KEY,
@@ -153,7 +477,11 @@ export async function getAdminApp({
 export async function createAdminApp({
   apiUrl = RTC_DEFAULT_SIGNALING_URL,
   adminKey = RTC_DEFAULT_ADMIN_KEY,
+  appId,
   name,
+  companyName,
+  companyId,
+  billingPackageId,
   packageName,
   bundleId,
   environment = "development",
@@ -169,7 +497,11 @@ export async function createAdminApp({
     method: "POST",
     headers: getAdminHeaders(adminKey),
     body: {
+      app_id: appId,
       name,
+      company_name: companyName,
+      company_id: companyId,
+      billing_package_id: billingPackageId,
       package_name: packageName,
       bundle_id: bundleId,
       environment,
@@ -179,6 +511,55 @@ export async function createAdminApp({
       webhook_url: webhookUrl,
       allowed_origins: allowedOrigins,
       key_label: keyLabel,
+      metadata,
+    },
+  });
+}
+
+export async function updateAdminApp({
+  apiUrl = RTC_DEFAULT_SIGNALING_URL,
+  adminKey = RTC_DEFAULT_ADMIN_KEY,
+  appId,
+  name,
+  companyName,
+  companyId,
+  billingPackageId,
+  packageName,
+  bundleId,
+  environment,
+  region,
+  platforms = [],
+  enabledFeatures = [],
+  webhookUrl,
+  allowedOrigins = [],
+  status,
+  usageLimits = {},
+  securitySettings = {},
+  metadata = {},
+} = {}) {
+  if (!appId) {
+    throw new Error("appId is required");
+  }
+
+  return requestJson(`${apiUrl}/admin/apps/${encodeURIComponent(appId)}`, {
+    method: "PATCH",
+    headers: getAdminHeaders(adminKey),
+    body: {
+      name,
+      company_name: companyName,
+      company_id: companyId,
+      billing_package_id: billingPackageId,
+      package_name: packageName,
+      bundle_id: bundleId,
+      environment,
+      region,
+      platforms,
+      enabled_features: enabledFeatures,
+      webhook_url: webhookUrl,
+      allowed_origins: allowedOrigins,
+      status,
+      usage_limits: usageLimits,
+      security_settings: securitySettings,
       metadata,
     },
   });
@@ -288,6 +669,10 @@ export async function createAudioRoom(options = {}) {
   });
 }
 
+export async function createVoiceRoom(options = {}) {
+  return createAudioRoom(options);
+}
+
 export async function createOneToOneVoiceRoom(options = {}) {
   return createRoom({
     roomType: "voice_call",
@@ -297,6 +682,10 @@ export async function createOneToOneVoiceRoom(options = {}) {
   });
 }
 
+export async function createVoiceCallRoom(options = {}) {
+  return createOneToOneVoiceRoom(options);
+}
+
 export async function createGroupVoiceRoom(options = {}) {
   return createRoom({
     roomType: "group_voice",
@@ -304,6 +693,10 @@ export async function createGroupVoiceRoom(options = {}) {
     maxMicCount: 8,
     ...options,
   });
+}
+
+export async function createGroupVoiceChatRoom(options = {}) {
+  return createGroupVoiceRoom(options);
 }
 
 export async function createYoutubeRoom(options = {}) {
@@ -319,6 +712,14 @@ export async function createYoutubeRoom(options = {}) {
       ...metadata,
     },
   });
+}
+
+export async function createYoutubeVoiceRoom(options = {}) {
+  return createYoutubeRoom(options);
+}
+
+export async function createVoiceRoomWithYoutube(options = {}) {
+  return createYoutubeRoom(options);
 }
 
 export async function createVideoCallRoom(options = {}) {
@@ -343,11 +744,28 @@ export async function createGroupVideoRoom(options = {}) {
   });
 }
 
+export async function createGroupVideoChatRoom(options = {}) {
+  return createGroupVideoRoom(options);
+}
+
 export async function createSoloVideoLiveRoom(options = {}) {
   return createRoom({
     roomType: "solo_live",
     maxParticipants: 100,
     maxMicCount: 1,
+    ...options,
+  });
+}
+
+export async function createSoloLiveRoom(options = {}) {
+  return createSoloVideoLiveRoom(options);
+}
+
+export async function createScreenShareRoom(options = {}) {
+  return createRoom({
+    roomType: "screen_share",
+    maxParticipants: 8,
+    maxMicCount: 8,
     ...options,
   });
 }
@@ -359,6 +777,10 @@ export async function createLivePkRoom(options = {}) {
     maxMicCount: 2,
     ...options,
   });
+}
+
+export async function createLiveVideoPkRoom(options = {}) {
+  return createLivePkRoom(options);
 }
 
 export async function issueRtcToken({
@@ -397,12 +819,20 @@ export async function issueAudioRoomToken(options = {}) {
   });
 }
 
+export async function issueVoiceRoomToken(options = {}) {
+  return issueAudioRoomToken(options);
+}
+
 export async function issueOneToOneVoiceToken(options = {}) {
   return issueRtcToken({
     rtcMode: "voice_call",
     permissions: RTC_ONE_TO_ONE_VOICE_PERMISSIONS,
     ...options,
   });
+}
+
+export async function issueVoiceCallToken(options = {}) {
+  return issueOneToOneVoiceToken(options);
 }
 
 export async function issueGroupVoiceToken(options = {}) {
@@ -413,12 +843,24 @@ export async function issueGroupVoiceToken(options = {}) {
   });
 }
 
+export async function issueGroupVoiceChatToken(options = {}) {
+  return issueGroupVoiceToken(options);
+}
+
 export async function issueYoutubeRoomToken(options = {}) {
   return issueRtcToken({
     rtcMode: "youtube",
     permissions: RTC_YOUTUBE_ROOM_PERMISSIONS,
     ...options,
   });
+}
+
+export async function issueYoutubeVoiceRoomToken(options = {}) {
+  return issueYoutubeRoomToken(options);
+}
+
+export async function issueVoiceRoomWithYoutubeToken(options = {}) {
+  return issueYoutubeRoomToken(options);
 }
 
 export async function issueVideoCallToken(options = {}) {
@@ -441,10 +883,26 @@ export async function issueGroupVideoToken(options = {}) {
   });
 }
 
+export async function issueGroupVideoChatToken(options = {}) {
+  return issueGroupVideoToken(options);
+}
+
 export async function issueSoloVideoLiveToken(options = {}) {
   return issueRtcToken({
     rtcMode: "solo_live",
     permissions: RTC_LIVE_VIDEO_PERMISSIONS,
+    ...options,
+  });
+}
+
+export async function issueSoloLiveToken(options = {}) {
+  return issueSoloVideoLiveToken(options);
+}
+
+export async function issueScreenShareToken(options = {}) {
+  return issueRtcToken({
+    rtcMode: "screen_share",
+    permissions: RTC_SCREEN_SHARE_PERMISSIONS,
     ...options,
   });
 }
@@ -455,6 +913,10 @@ export async function issueLivePkToken(options = {}) {
     permissions: RTC_LIVE_VIDEO_PERMISSIONS,
     ...options,
   });
+}
+
+export async function issueLiveVideoPkToken(options = {}) {
+  return issueLivePkToken(options);
 }
 
 export async function startRtcSession({
@@ -495,6 +957,10 @@ export async function startAudioRoomSession(options = {}) {
   });
 }
 
+export async function startVoiceRoomSession(options = {}) {
+  return startAudioRoomSession(options);
+}
+
 export async function startOneToOneVoiceSession(options = {}) {
   return startRtcSession({
     rtcMode: "voice_call",
@@ -505,6 +971,10 @@ export async function startOneToOneVoiceSession(options = {}) {
   });
 }
 
+export async function startVoiceCallSession(options = {}) {
+  return startOneToOneVoiceSession(options);
+}
+
 export async function startGroupVoiceSession(options = {}) {
   return startRtcSession({
     rtcMode: "group_voice",
@@ -513,6 +983,10 @@ export async function startGroupVoiceSession(options = {}) {
     permissions: RTC_GROUP_VOICE_PERMISSIONS,
     ...options,
   });
+}
+
+export async function startGroupVoiceChatSession(options = {}) {
+  return startGroupVoiceSession(options);
 }
 
 export async function startVideoCallSession(options = {}) {
@@ -539,12 +1013,31 @@ export async function startGroupVideoSession(options = {}) {
   });
 }
 
+export async function startGroupVideoChatSession(options = {}) {
+  return startGroupVideoSession(options);
+}
+
 export async function startSoloVideoLiveSession(options = {}) {
   return startRtcSession({
     rtcMode: "solo_live",
     micEnabled: true,
     cameraEnabled: true,
     permissions: RTC_LIVE_VIDEO_PERMISSIONS,
+    ...options,
+  });
+}
+
+export async function startSoloLiveSession(options = {}) {
+  return startSoloVideoLiveSession(options);
+}
+
+export async function startScreenShareSession(options = {}) {
+  return startRtcSession({
+    rtcMode: "screen_share",
+    micEnabled: true,
+    cameraEnabled: true,
+    screenShareEnabled: true,
+    permissions: RTC_SCREEN_SHARE_PERMISSIONS,
     ...options,
   });
 }
@@ -559,6 +1052,10 @@ export async function startLivePkSession(options = {}) {
   });
 }
 
+export async function startLiveVideoPkSession(options = {}) {
+  return startLivePkSession(options);
+}
+
 export async function startYoutubeRoomSession(options = {}) {
   return startRtcSession({
     rtcMode: "youtube",
@@ -567,6 +1064,14 @@ export async function startYoutubeRoomSession(options = {}) {
     permissions: RTC_YOUTUBE_ROOM_PERMISSIONS,
     ...options,
   });
+}
+
+export async function startYoutubeVoiceRoomSession(options = {}) {
+  return startYoutubeRoomSession(options);
+}
+
+export async function startVoiceRoomWithYoutubeSession(options = {}) {
+  return startYoutubeRoomSession(options);
 }
 
 export async function endRtcSession({
@@ -622,6 +1127,7 @@ export class RtcServiceClient extends EventTarget {
     this.isSpeakerEnabled = true;
     this.isScreenSharing = false;
     this.videoEffects = createDefaultVideoEffects();
+    this.voiceEffects = createDefaultVoiceEffects();
     this.youtubeState = null;
     this.livePkState = null;
     this.connectionIndicator = RTC_CONNECTION_INDICATORS.DISCONNECTED;
@@ -675,6 +1181,28 @@ export class RtcServiceClient extends EventTarget {
 
     this.token = trimmedToken;
     this.tokenInfo = tokenInfo;
+
+    const tokenRtcMode = getTokenRtcMode(tokenInfo);
+
+    const tokenPermissions = getTokenPermissions(tokenInfo);
+
+    if (
+      isAudioOnlyMode(tokenRtcMode) ||
+      (tokenPermissions.length > 0 && !tokenPermissions.includes("publish_video"))
+    ) {
+      this.mediaConstraints = {
+        ...this.mediaConstraints,
+        audio: tokenPermissions.length > 0
+          ? tokenPermissions.includes("publish_audio")
+          : this.mediaConstraints.audio ?? true,
+        video: false,
+      };
+      this.mediaConstraints = withNoiseCancellation(
+        this.mediaConstraints,
+        this.isNoiseCancellationEnabled,
+      );
+      this.isCameraEnabled = false;
+    }
 
     return tokenInfo;
   }
@@ -746,6 +1274,12 @@ export class RtcServiceClient extends EventTarget {
       ...this.videoEffects,
       ...normalizeVideoEffects(mediaState.videoEffects ?? {}),
     };
+    const mediaVoiceEffects = mediaState.voiceEffects ?? {};
+    this.voiceEffects = normalizeVoiceEffects(
+      Object.prototype.hasOwnProperty.call(mediaVoiceEffects, "preset")
+        ? mediaVoiceEffects
+        : { ...this.voiceEffects, ...mediaVoiceEffects },
+    );
     this.mediaConstraints = withNoiseCancellation(
       this.mediaConstraints,
       this.isNoiseCancellationEnabled,
@@ -792,6 +1326,7 @@ export class RtcServiceClient extends EventTarget {
       noiseCancellationEnabled: this.isNoiseCancellationEnabled,
       screenShareEnabled: this.isScreenSharing,
       videoEffects: this.videoEffects,
+      voiceEffects: this.voiceEffects,
       speakerEnabled: this.isSpeakerEnabled,
     });
     this.emitSdkEvent("joining-room", { roomId: trimmedRoomId });
@@ -821,8 +1356,16 @@ export class RtcServiceClient extends EventTarget {
     return this.joinAudioRoom(roomId, mediaState);
   }
 
+  async joinOneToOneVoiceCall(roomId, mediaState = {}) {
+    return this.joinVoiceCall(roomId, mediaState);
+  }
+
   async joinGroupVoiceRoom(roomId, mediaState = {}) {
     return this.joinAudioRoom(roomId, mediaState);
+  }
+
+  async joinGroupVoiceChat(roomId, mediaState = {}) {
+    return this.joinGroupVoiceRoom(roomId, mediaState);
   }
 
   async joinYoutubeRoom(roomId, mediaState = {}) {
@@ -868,12 +1411,20 @@ export class RtcServiceClient extends EventTarget {
     return this.joinVideoRoom(roomId, mediaState);
   }
 
+  async joinGroupVideoChat(roomId, mediaState = {}) {
+    return this.joinGroupVideoRoom(roomId, mediaState);
+  }
+
   async joinSoloVideoLive(roomId, mediaState = {}) {
     return this.joinVideoRoom(roomId, mediaState);
   }
 
   async joinLivePkRoom(roomId, mediaState = {}) {
     return this.joinVideoRoom(roomId, mediaState);
+  }
+
+  async joinLiveVideoPkRoom(roomId, mediaState = {}) {
+    return this.joinLivePkRoom(roomId, mediaState);
   }
 
   leaveRoom({ stopMedia = false } = {}) {
@@ -976,6 +1527,25 @@ export class RtcServiceClient extends EventTarget {
 
     this.emitMediaState();
     this.emitSdkEvent("noise-cancellation-changed", { enabled });
+    this.emitSdkEvent("noiseCancellationChanged", { enabled });
+    return this.isNoiseCancellationEnabled;
+  }
+
+  getNoiseCancellationEnabled() {
+    return this.isNoiseCancellationEnabled;
+  }
+
+  async enableNoiseCancellation() {
+    return this.setNoiseCancellationEnabled(true);
+  }
+
+  async disableNoiseCancellation() {
+    return this.setNoiseCancellationEnabled(false);
+  }
+
+  async toggleNoiseCancellation() {
+    await this.setNoiseCancellationEnabled(!this.isNoiseCancellationEnabled);
+    return this.isNoiseCancellationEnabled;
   }
 
   async switchCamera({ facingMode = "user" } = {}) {
@@ -1108,124 +1678,49 @@ export class RtcServiceClient extends EventTarget {
       this.emitSdkEvent("room-left", event);
     });
 
-    this.socket.on("room:state", (event) => {
-      this.emitSdkEvent("room-state", event);
+    [
+      ["room:state", "room-state"],
+      ["room:updated", "room-updated"],
+      ["room:profile", "room-profile"],
+      ["room:settings", "room-settings"],
+      ["room:theme", "room-theme"],
+      ["room:announcement", "room-announcement"],
+      ["room:admins", "room-admins"],
+      ["room:entry", "room-entry"],
+      ["room:kicked", "room-kicked"],
+      ["room:kick:history", "room-kick-history"],
+      ["room:like", "room-like"],
+      ["room:share", "room-share"],
+      ["participant:joined", "participant-joined"],
+      ["participant:updated", "participant-updated"],
+      ["participant:left", "participant-left"],
+      ["participant:mic:muted", "participant-mic-muted"],
+      ["message:history", "message-history"],
+      ["message:received", "message-received"],
+      ["message:blocked", "message-blocked"],
+      ["message:error", "message-error"],
+      ["message:updated", "message-updated"],
+      ["message:unsent", "message-unsent"],
+      ["message:deleted", "message-deleted"],
+      ["comment:received", "comment-received"],
+      ["comment:cleaned", "comment-cleaned"],
+      ["gift:history", "gift-history"],
+      ["gift:received", "gift-received"],
+      ["chat:ban", "chat-ban"],
+      ["chat:ban:history", "chat-ban-history"],
+      ["user:block:updated", "user-block-updated"],
+      ["user:block:history", "user-block-history"],
+    ].forEach(([socketEvent, sdkEvent]) => {
+      this.socket.on(socketEvent, (event) => {
+        this.emitSdkEvent(sdkEvent, event);
+      });
     });
 
-    this.socket.on("room:updated", (event) => {
-      this.emitSdkEvent("room-updated", event);
-    });
-
-    this.socket.on("room:profile", (event) => {
-      this.emitSdkEvent("room-profile", event);
-    });
-
-    this.socket.on("room:settings", (event) => {
-      this.emitSdkEvent("room-settings", event);
-    });
-
-    this.socket.on("room:theme", (event) => {
-      this.emitSdkEvent("room-theme", event);
-    });
-
-    this.socket.on("room:announcement", (event) => {
-      this.emitSdkEvent("room-announcement", event);
-    });
-
-    this.socket.on("room:admins", (event) => {
-      this.emitSdkEvent("room-admins", event);
-    });
-
-    this.socket.on("room:entry", (event) => {
-      this.emitSdkEvent("room-entry", event);
-    });
-
-    this.socket.on("room:kicked", (event) => {
-      this.emitSdkEvent("room-kicked", event);
-    });
-
-    this.socket.on("room:kick:history", (event) => {
-      this.emitSdkEvent("room-kick-history", event);
-    });
-
-    this.socket.on("room:like", (event) => {
-      this.emitSdkEvent("room-like", event);
-    });
-
-    this.socket.on("room:share", (event) => {
-      this.emitSdkEvent("room-share", event);
-    });
-
-    this.socket.on("participant:joined", (event) => {
-      this.emitSdkEvent("participant-joined", event);
-    });
-
-    this.socket.on("participant:updated", (event) => {
-      this.emitSdkEvent("participant-updated", event);
-    });
-
-    this.socket.on("participant:left", (event) => {
-      this.emitSdkEvent("participant-left", event);
-    });
-
-    this.socket.on("participant:mic:muted", (event) => {
-      this.emitSdkEvent("participant-mic-muted", event);
-    });
-
-    this.socket.on("message:history", (event) => {
-      this.emitSdkEvent("message-history", event);
-    });
-
-    this.socket.on("message:received", (event) => {
-      this.emitSdkEvent("message-received", event);
-    });
-
-    this.socket.on("message:blocked", (event) => {
-      this.emitSdkEvent("message-blocked", event);
-    });
-
-    this.socket.on("message:error", (event) => {
-      this.emitSdkEvent("message-error", event);
-    });
-
-    this.socket.on("message:updated", (event) => {
-      this.emitSdkEvent("message-updated", event);
-    });
-
-    this.socket.on("message:unsent", (event) => {
-      this.emitSdkEvent("message-unsent", event);
-    });
-
-    this.socket.on("message:deleted", (event) => {
-      this.emitSdkEvent("message-deleted", event);
-    });
-
-    this.socket.on("comment:received", (event) => {
-      this.emitSdkEvent("comment-received", event);
-    });
-
-    this.socket.on("comment:cleaned", (event) => {
-      this.emitSdkEvent("comment-cleaned", event);
-    });
-
-    this.socket.on("gift:history", (event) => {
-      this.emitSdkEvent("gift-history", event);
-    });
-
-    this.socket.on("gift:received", (event) => {
-      this.emitSdkEvent("gift-received", event);
-    });
-
-    this.socket.on("chat:ban", (event) => {
-      this.emitSdkEvent("chat-ban", event);
-    });
-
-    this.socket.on("chat:ban:history", (event) => {
-      this.emitSdkEvent("chat-ban-history", event);
-    });
-
-    this.socket.on("user:block:updated", (event) => {
-      this.emitSdkEvent("user-block-updated", event);
+    this.socket.on("user:block:error", (event) => {
+      this.emitSdkEvent("user-block-error", {
+        message: getEventMessage(event, "Unable to update user block"),
+        ...event,
+      });
     });
 
     this.socket.on("youtube:state", (event) => {
@@ -1235,7 +1730,7 @@ export class RtcServiceClient extends EventTarget {
 
     this.socket.on("youtube:error", (event) => {
       this.emitSdkEvent("youtube-error", {
-        message: event?.message ?? "Unable to update YouTube room",
+        message: getEventMessage(event, "Unable to update YouTube room"),
       });
     });
 
@@ -1251,6 +1746,18 @@ export class RtcServiceClient extends EventTarget {
       this.emitSdkEvent("video-effects", event);
     });
 
+    this.socket.on("face:detected", (event) => {
+      this.emitSdkEvent("face-detection-result", event);
+    });
+
+    this.socket.on("voice:effects", (event) => {
+      if (event?.participant?.socketId === this.socket.id || event?.participant?.socket_id === this.socket.id) {
+        this.voiceEffects = normalizeVoiceEffects(event.effects ?? this.voiceEffects);
+      }
+
+      this.emitSdkEvent("voice-effects", event);
+    });
+
     this.socket.on("live:pk:state", (event) => {
       this.livePkState = event ?? null;
       this.emitSdkEvent("live-pk-state", event);
@@ -1258,34 +1765,40 @@ export class RtcServiceClient extends EventTarget {
 
     this.socket.on("security:checked", (event) => {
       this.emitSdkEvent("security-checked", event);
+      this.emitSdkEvent("securityChecked", event);
     });
 
     this.socket.on("security:incident", (event) => {
       this.emitSdkEvent("security-incident", event);
+      this.emitSdkEvent("securityIncident", event);
     });
 
     this.socket.on("room:error", (event) => {
+      const message = getEventMessage(event, "Unable to join room");
+
       this.updateConnectionIndicator(RTC_CONNECTION_INDICATORS.FAILED, {
-        message: event?.message ?? "Unable to join room",
+        message,
       });
       this.emitSdkEvent("room-error", {
-        message: event?.message ?? "Unable to join room",
+        message,
       });
     });
 
     this.socket.on("room:full", (event) => {
+      const message = getEventMessage(event, "Room is full");
+
       this.updateConnectionIndicator(RTC_CONNECTION_INDICATORS.FAILED, {
-        message: event?.message ?? "Room is full",
+        message,
       });
       this.emitSdkEvent("room-full", {
-        message: event?.message ?? "Room is full",
+        message,
         ...event,
       });
     });
 
     this.socket.on("signal:error", (event) => {
       this.emitSdkEvent("error", {
-        message: event?.message ?? "Unable to send signal",
+        message: getEventMessage(event, "Unable to send signal"),
       });
     });
 
@@ -1482,14 +1995,41 @@ export class RtcServiceClient extends EventTarget {
     });
   }
 
-  setYoutubeVideo({ videoId, videoUrl, title, positionSeconds = 0, playbackState = "ready" } = {}) {
-    this.updateYoutubeState({
+  setYoutubeVideo(options = {}) {
+    const payload = typeof options === "string" ? { videoIdOrUrl: options } : options ?? {};
+    const {
       videoId,
       videoUrl,
+      videoIdOrUrl,
+      title,
+      positionSeconds = 0,
+      playbackState = "ready",
+    } = payload;
+    const selectedVideo = typeof videoIdOrUrl === "string" ? videoIdOrUrl.trim() : "";
+    const selectedVideoIsUrl = /^https?:\/\//i.test(selectedVideo);
+
+    this.updateYoutubeState({
+      videoId: videoId ?? (!selectedVideoIsUrl ? selectedVideo || undefined : undefined),
+      videoUrl: videoUrl ?? (selectedVideoIsUrl ? selectedVideo : undefined),
       title,
       positionSeconds,
       playbackState,
     });
+  }
+
+  selectYoutubeVideo(videoIdOrUrlOrOptions = {}, options = {}) {
+    if (typeof videoIdOrUrlOrOptions === "string") {
+      return this.setYoutubeVideo({
+        videoIdOrUrl: videoIdOrUrlOrOptions,
+        ...options,
+      });
+    }
+
+    return this.setYoutubeVideo(videoIdOrUrlOrOptions);
+  }
+
+  setYoutubeVideoFile(videoIdOrUrlOrOptions = {}, options = {}) {
+    return this.selectYoutubeVideo(videoIdOrUrlOrOptions, options);
   }
 
   playYoutube(positionSeconds = this.youtubeState?.positionSeconds ?? 0) {
@@ -1522,6 +2062,10 @@ export class RtcServiceClient extends EventTarget {
 
   updateYoutubeState(payload = {}) {
     this.socket?.emit("youtube:update", payload);
+  }
+
+  syncYoutubePlayback(payload = {}) {
+    this.updateYoutubeState(payload);
   }
 
   updateLivePkState(payload = {}) {
@@ -1570,12 +2114,36 @@ export class RtcServiceClient extends EventTarget {
     this.setVideoEffects({ aiFilter });
   }
 
-  setSticker(sticker = "") {
-    this.setVideoEffects({ sticker });
+  setSticker(sticker = "", intensity = undefined) {
+    this.setVideoEffects({
+      sticker,
+      ...(intensity === undefined ? {} : { stickerIntensity: intensity }),
+    });
   }
 
   setFaceDetectEnabled(enabled) {
     this.setVideoEffects({ faceDetectEnabled: Boolean(enabled) });
+  }
+
+  setFaceDetectionOptions({
+    enabled = true,
+    landmarksEnabled = true,
+    contourEnabled = false,
+    minConfidence = 0.65,
+    maxFaces = 1,
+  } = {}) {
+    this.setVideoEffects({
+      faceDetectEnabled: Boolean(enabled),
+      faceLandmarksEnabled: Boolean(landmarksEnabled),
+      faceContourEnabled: Boolean(contourEnabled),
+      faceDetection: {
+        enabled: Boolean(enabled),
+        landmarksEnabled: Boolean(landmarksEnabled),
+        contourEnabled: Boolean(contourEnabled),
+        minConfidence: Math.max(0, Math.min(1, Number(minConfidence) || 0.65)),
+        maxFaces: Math.max(1, Math.min(8, Number(maxFaces) || 1)),
+      },
+    });
   }
 
   setBeautyEnabled(enabled, beautyLevel = enabled ? 65 : 0) {
@@ -1611,28 +2179,56 @@ export class RtcServiceClient extends EventTarget {
     });
   }
 
+  setBeautyMakeupPreset({
+    lipstick = "",
+    blush = "",
+    eyeliner = "",
+    eyeshadow = "",
+    eyebrow = "",
+    contour = "",
+    intensity = 100,
+  } = {}) {
+    this.setVideoEffects({
+      beautyEnabled: true,
+      faceDetectEnabled: true,
+      faceLandmarksEnabled: true,
+      makeupIntensity: intensity,
+      makeup: createBeautyMakeup({
+        lipstick,
+        blush,
+        eyeliner,
+        eyeshadow,
+        eyebrow,
+        contour,
+        intensity,
+      }),
+    });
+  }
+
   applyLiveBeautyPreset(preset = "natural") {
-    const normalized = String(preset).trim().toLowerCase();
+    this.applyVideoEffectPreset(preset);
+  }
 
-    if (normalized === "off" || normalized === "none" || normalized === "clear") {
-      this.clearVideoEffects();
-      return;
+  applyVideoEffectPreset(preset = "natural") {
+    this.setVideoEffects(createVideoEffectPreset(preset));
+  }
+
+  getVideoEffectCatalog() {
+    return cloneJson(RTC_VIDEO_EFFECT_CATALOG);
+  }
+
+  reportFaceDetectionResult(result = {}, { broadcast = false } = {}) {
+    const payload = {
+      ...result,
+      enabled: Boolean(this.videoEffects.faceDetectEnabled),
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.emitSdkEvent("local-face-detection-result", payload);
+
+    if (broadcast) {
+      this.socket?.emit("face:detected", payload);
     }
-
-    if (normalized === "glam" || normalized === "makeup") {
-      this.setVideoEffects(createGlamBeautyEffects());
-      return;
-    }
-
-    if (normalized === "sticker" || normalized === "cute") {
-      this.setVideoEffects({
-        ...createNaturalBeautyEffects(),
-        sticker: "crown",
-      });
-      return;
-    }
-
-    this.setVideoEffects(createNaturalBeautyEffects());
   }
 
   clearVideoEffects() {
@@ -1642,11 +2238,34 @@ export class RtcServiceClient extends EventTarget {
     this.emitSdkEvent("local-video-effects", this.videoEffects);
   }
 
-  sendMessage({ text, message, content, replyToMessageId, metadata = {} } = {}) {
+  setVoiceEffects(effects = {}) {
+    this.voiceEffects = normalizeVoiceEffects(
+      Object.prototype.hasOwnProperty.call(effects, "preset")
+        ? effects
+        : { ...this.voiceEffects, ...effects },
+    );
+    this.socket?.emit("voice:effects", this.voiceEffects);
+    this.emitMediaState();
+    this.emitSdkEvent("local-voice-effects", this.voiceEffects);
+  }
+
+  setVoiceChangerPreset(preset = "none") {
+    this.setVoiceEffects(createVoiceEffectPreset(preset));
+  }
+
+  clearVoiceEffects() {
+    this.voiceEffects = createDefaultVoiceEffects();
+    this.socket?.emit("voice:effects", this.voiceEffects);
+    this.emitMediaState();
+    this.emitSdkEvent("local-voice-effects", this.voiceEffects);
+  }
+
+  sendMessage({ text, message, content, replyToMessageId, replyId, parentMessageId, replyTo, metadata = {} } = {}) {
     return this.emitWithAck("message:send", {
       kind: "message",
       text: text ?? message ?? content ?? "",
-      replyToMessageId,
+      replyToMessageId: replyToMessageId ?? replyId ?? parentMessageId,
+      replyTo,
       metadata,
     });
   }
@@ -1659,10 +2278,11 @@ export class RtcServiceClient extends EventTarget {
     });
   }
 
-  sendComment({ text, comment, replyToMessageId, metadata = {} } = {}) {
+  sendComment({ text, comment, replyToMessageId, replyId, parentMessageId, replyTo, metadata = {} } = {}) {
     return this.emitWithAck("comment:send", {
       text: text ?? comment ?? "",
-      replyToMessageId,
+      replyToMessageId: replyToMessageId ?? replyId ?? parentMessageId,
+      replyTo,
       metadata,
     });
   }
@@ -1681,6 +2301,9 @@ export class RtcServiceClient extends EventTarget {
     durationSeconds = 0,
     mimeType = "audio/webm",
     replyToMessageId,
+    replyId,
+    parentMessageId,
+    replyTo,
     metadata = {},
   } = {}) {
     return this.emitWithAck("message:send", {
@@ -1688,7 +2311,8 @@ export class RtcServiceClient extends EventTarget {
       mediaUrl: mediaUrl ?? url,
       durationSeconds,
       mimeType,
-      replyToMessageId,
+      replyToMessageId: replyToMessageId ?? replyId ?? parentMessageId,
+      replyTo,
       metadata,
     });
   }
@@ -1699,6 +2323,9 @@ export class RtcServiceClient extends EventTarget {
     caption = "",
     mimeType,
     replyToMessageId,
+    replyId,
+    parentMessageId,
+    replyTo,
     metadata = {},
   } = {}) {
     return this.emitWithAck("message:send", {
@@ -1706,7 +2333,8 @@ export class RtcServiceClient extends EventTarget {
       text: caption,
       mediaUrl: mediaUrl ?? url,
       mimeType,
-      replyToMessageId,
+      replyToMessageId: replyToMessageId ?? replyId ?? parentMessageId,
+      replyTo,
       metadata,
     });
   }
@@ -1716,11 +2344,11 @@ export class RtcServiceClient extends EventTarget {
   }
 
   unsendMessage(messageId) {
-    this.socket?.emit("message:unsend", { messageId });
+    return this.emitWithAck("message:unsend", { messageId });
   }
 
   deleteMessage(messageId, { forMe = false } = {}) {
-    this.socket?.emit("message:delete", { messageId, forMe });
+    return this.emitWithAck("message:delete", { messageId, forMe });
   }
 
   sendGift({
@@ -1728,6 +2356,7 @@ export class RtcServiceClient extends EventTarget {
     name,
     assetUrl,
     assetType,
+    format,
     quantity = 1,
     receiverUserId,
     metadata = {},
@@ -1736,7 +2365,7 @@ export class RtcServiceClient extends EventTarget {
       giftId,
       name,
       assetUrl,
-      assetType,
+      assetType: assetType ?? format,
       quantity,
       receiverUserId,
       metadata,
@@ -1755,6 +2384,14 @@ export class RtcServiceClient extends EventTarget {
     this.updateRoomSettings({ maxMicCount });
   }
 
+  setRoomJoinEnabled(enabled) {
+    this.updateRoomSettings({ joinEnabled: enabled });
+  }
+
+  setRoomChatEnabled(enabled) {
+    this.updateRoomSettings({ chatEnabled: enabled });
+  }
+
   setPrivateRoomPassword(password) {
     this.updateRoomSettings({ privacyType: "private", password });
   }
@@ -1769,6 +2406,10 @@ export class RtcServiceClient extends EventTarget {
 
   setRoomAnnouncement(text, { pinned = true } = {}) {
     this.socket?.emit("room:announcement:update", { text, pinned });
+  }
+
+  clearRoomAnnouncement() {
+    this.socket?.emit("room:announcement:update", { text: "", pinned: false });
   }
 
   updateRoomAdmins({ admins = [], superAdmins = [] } = {}) {
@@ -1795,6 +2436,10 @@ export class RtcServiceClient extends EventTarget {
 
   listKickHistory() {
     return this.emitWithAck("room:kick:history:list", {});
+  }
+
+  requestKickHistory() {
+    return this.listKickHistory();
   }
 
   editKickHistory(id, updates = {}) {
@@ -1829,6 +2474,10 @@ export class RtcServiceClient extends EventTarget {
 
   listChatBanHistory() {
     return this.emitWithAck("chat:ban:history:list", {});
+  }
+
+  requestChatBanHistory() {
+    return this.listChatBanHistory();
   }
 
   editChatBanHistory(id, updates = {}) {
@@ -1867,17 +2516,19 @@ export class RtcServiceClient extends EventTarget {
     return this.emitWithAck("user:block:list", {});
   }
 
+  requestBlockedUsers() {
+    return this.listBlockedUsers();
+  }
+
   checkSecurity({ text, message, content, category = "text" } = {}) {
-    return new Promise((resolve) => {
-      this.socket?.emit(
-        "security:check",
-        {
-          text: text ?? message ?? content ?? "",
-          category,
-        },
-        resolve,
-      );
+    return this.emitWithAck("security:check", {
+      text: text ?? message ?? content ?? "",
+      category,
     });
+  }
+
+  checkAiSecurity(options = {}) {
+    return this.checkSecurity(options);
   }
 
   reportSecurityIncident({
@@ -1888,7 +2539,7 @@ export class RtcServiceClient extends EventTarget {
     blocked,
     metadata,
   } = {}) {
-    this.socket?.emit("security:report", {
+    return this.emitWithAck("security:report", {
       category,
       message,
       targetUserId,
@@ -1896,6 +2547,10 @@ export class RtcServiceClient extends EventTarget {
       blocked,
       metadata,
     });
+  }
+
+  reportAiSecurityIncident(options = {}) {
+    return this.reportSecurityIncident(options);
   }
 
   closePeerConnection(peerId) {
@@ -1988,6 +2643,7 @@ export class RtcServiceClient extends EventTarget {
       noiseCancellationEnabled: this.isNoiseCancellationEnabled,
       screenShareEnabled: this.isScreenSharing,
       videoEffects: this.videoEffects,
+      voiceEffects: this.voiceEffects,
       speakerEnabled: this.isSpeakerEnabled,
     };
 
@@ -2225,26 +2881,38 @@ function validateRtcProjectCredentials({ expectedAppId, expectedAppKey, tokenInf
   }
 }
 
+function getTokenRtcMode(tokenInfo) {
+  return normalizeRtcMode(tokenInfo?.rtcMode ?? tokenInfo?.rtc_mode);
+}
+
+function getTokenPermissions(tokenInfo) {
+  const permissions = tokenInfo?.permissions;
+
+  if (!Array.isArray(permissions)) {
+    return [];
+  }
+
+  return permissions.map((value) => String(value).toLowerCase());
+}
+
 function isAudioOnlyMode(rtcMode) {
-  const normalized = String(rtcMode ?? "").trim().toLowerCase();
+  const normalized = normalizeRtcMode(rtcMode);
   return normalized === "voice"
-    || normalized === "audio"
     || normalized === "voice_call"
     || normalized === "one_to_one_voice"
     || normalized === "one_to_one_voice_call"
     || normalized === "group_voice"
-    || normalized === "group_voice_chat"
     || normalized === "youtube"
     || normalized === "youtube_room";
 }
 
 function isYoutubeMode(rtcMode) {
-  const normalized = String(rtcMode ?? "").trim().toLowerCase();
+  const normalized = normalizeRtcMode(rtcMode);
   return normalized === "youtube" || normalized === "youtube_room";
 }
 
 function isLiveMode(rtcMode) {
-  const normalized = String(rtcMode ?? "").trim().toLowerCase();
+  const normalized = normalizeRtcMode(rtcMode);
   return normalized === "solo_live"
     || normalized === "solo_video_live"
     || normalized === "live_pk"
@@ -2252,64 +2920,284 @@ function isLiveMode(rtcMode) {
 }
 
 function isScreenShareMode(rtcMode) {
-  const normalized = String(rtcMode ?? "").trim().toLowerCase();
+  const normalized = normalizeRtcMode(rtcMode);
   return normalized === "screen_share" || normalized === "screen";
+}
+
+function normalizeRtcMode(rtcMode) {
+  const normalized = String(rtcMode ?? "").trim().toLowerCase().replace(/-/g, "_");
+
+  if (!normalized) return "video";
+  if (
+    normalized === "audio" ||
+    normalized === "audio_room" ||
+    normalized === "normal_audio" ||
+    normalized === "normal_audio_room" ||
+    normalized === "voice_room" ||
+    normalized === "music" ||
+    normalized === "music_room"
+  ) {
+    return "voice";
+  }
+  if (
+    normalized === "one_to_one_audio" ||
+    normalized === "one_to_one_audio_room" ||
+    normalized === "one_to_one_voice_room"
+  ) {
+    return "voice_call";
+  }
+  if (
+    normalized === "one_to_one_video" ||
+    normalized === "one_to_one_video_call" ||
+    normalized === "one_to_one_video_room"
+  ) {
+    return "video_call";
+  }
+  if (
+    normalized === "group_audio" ||
+    normalized === "group_audio_room" ||
+    normalized === "group_voice_room" ||
+    normalized === "group_voice_chat"
+  ) {
+    return "group_voice";
+  }
+  if (
+    normalized === "group_video_room" ||
+    normalized === "group_video_chat"
+  ) {
+    return "group_video";
+  }
+  if (
+    normalized === "youtube_room" ||
+    normalized === "youtube_audio" ||
+    normalized === "youtube_audio_room" ||
+    normalized === "youtube_music" ||
+    normalized === "youtube_music_room" ||
+    normalized === "youtube_voice" ||
+    normalized === "youtube_voice_room" ||
+    normalized === "voice_youtube_room" ||
+    normalized === "voice_room_with_youtube" ||
+    normalized === "youtube_watch_party" ||
+    normalized === "shared_youtube_voice_room"
+  ) {
+    return "youtube";
+  }
+  if (normalized === "pk_live" || normalized === "live_video_pk") {
+    return "live_pk";
+  }
+  if (normalized === "solo_live") {
+    return "solo_video_live";
+  }
+
+  return normalized;
 }
 
 export function createDefaultVideoEffects() {
   return {
+    preset: "none",
     filter: "none",
     aiFilter: "none",
     sticker: "",
+    effectPackId: "",
+    filterIntensity: 100,
+    stickerIntensity: 100,
     faceDetectEnabled: false,
+    faceLandmarksEnabled: false,
+    faceContourEnabled: false,
     beautyEnabled: false,
     beautyLevel: 0,
     smoothingLevel: 0,
     whiteningLevel: 0,
     eyeLevel: 0,
     faceSlimLevel: 0,
+    makeupIntensity: 100,
+    faceDetection: {},
     makeup: {},
   };
 }
 
 export function createNaturalBeautyEffects() {
   return {
+    ...createDefaultVideoEffects(),
+    preset: "natural",
     filter: "soft",
     aiFilter: "portrait",
-    sticker: "",
     faceDetectEnabled: true,
+    faceLandmarksEnabled: true,
     beautyEnabled: true,
     beautyLevel: 65,
     smoothingLevel: 55,
     whiteningLevel: 35,
     eyeLevel: 20,
     faceSlimLevel: 20,
-    makeup: {},
   };
 }
 
 export function createGlamBeautyEffects() {
   return {
+    ...createNaturalBeautyEffects(),
+    preset: "glam",
     filter: "glow",
-    aiFilter: "portrait",
-    sticker: "",
-    faceDetectEnabled: true,
-    beautyEnabled: true,
     beautyLevel: 75,
     smoothingLevel: 65,
     whiteningLevel: 45,
     eyeLevel: 35,
     faceSlimLevel: 30,
+    makeupIntensity: 85,
     makeup: {
       lipstick: "rose",
       blush: "peach",
+      eyeliner: "soft",
+      eyeshadow: "champagne",
       contour: "soft",
     },
   };
 }
 
+export function createCuteBeautyEffects({ sticker = "cat_ears" } = {}) {
+  return {
+    ...createNaturalBeautyEffects(),
+    preset: "cute",
+    filter: "pink",
+    aiFilter: "anime_soft",
+    sticker,
+    stickerIntensity: 100,
+    beautyLevel: 70,
+    smoothingLevel: 60,
+    whiteningLevel: 40,
+    eyeLevel: 35,
+    faceSlimLevel: 25,
+    makeup: {
+      blush: "pink",
+      lipstick: "tint",
+    },
+  };
+}
+
+export function createStageBeautyEffects() {
+  return {
+    ...createGlamBeautyEffects(),
+    preset: "stage",
+    filter: "vivid",
+    aiFilter: "spotlight",
+    effectPackId: "live_stage",
+    filterIntensity: 90,
+    makeupIntensity: 90,
+    makeup: {
+      lipstick: "berry",
+      blush: "rose",
+      eyeliner: "soft",
+      eyeshadow: "champagne",
+      contour: "soft",
+    },
+  };
+}
+
+export function createBeautyMakeup({
+  lipstick = "",
+  blush = "",
+  eyeliner = "",
+  eyeshadow = "",
+  eyebrow = "",
+  contour = "",
+  intensity = 100,
+} = {}) {
+  return {
+    lipstick,
+    blush,
+    eyeliner,
+    eyeshadow,
+    eyebrow,
+    contour,
+    intensity: clampEffectLevel(intensity),
+  };
+}
+
+export function createVideoEffectPreset(preset = "natural") {
+  const normalized = normalizeVideoEffectPreset(preset);
+
+  if (normalized === "none") {
+    return createDefaultVideoEffects();
+  }
+
+  if (normalized === "glam") {
+    return createGlamBeautyEffects();
+  }
+
+  if (normalized === "cute") {
+    return createCuteBeautyEffects();
+  }
+
+  if (normalized === "stage") {
+    return createStageBeautyEffects();
+  }
+
+  if (normalized === "sticker") {
+    return {
+      ...createNaturalBeautyEffects(),
+      preset: "sticker",
+      sticker: "crown",
+      stickerIntensity: 100,
+    };
+  }
+
+  return createNaturalBeautyEffects();
+}
+
+export const RTC_VIDEO_EFFECT_CATALOG = Object.freeze({
+  filters: Object.freeze([
+    { id: "none", name: "None", category: "basic" },
+    { id: "soft", name: "Soft", category: "beauty" },
+    { id: "glow", name: "Glow", category: "beauty" },
+    { id: "pink", name: "Pink", category: "beauty" },
+    { id: "vivid", name: "Vivid", category: "live" },
+    { id: "mono", name: "Mono", category: "classic" },
+  ]),
+  aiFilters: Object.freeze([
+    { id: "none", name: "None", category: "basic" },
+    { id: "portrait", name: "Portrait", category: "beauty" },
+    { id: "anime_soft", name: "Anime Soft", category: "ai" },
+    { id: "spotlight", name: "Spotlight", category: "live" },
+    { id: "cinematic", name: "Cinematic", category: "ai" },
+  ]),
+  stickers: Object.freeze([
+    { id: "", name: "None", category: "basic" },
+    { id: "crown", name: "Crown", category: "live" },
+    { id: "cat_ears", name: "Cat Ears", category: "cute" },
+    { id: "heart_glasses", name: "Heart Glasses", category: "cute" },
+    { id: "party_hat", name: "Party Hat", category: "live" },
+  ]),
+  beautyControls: Object.freeze([
+    { id: "beautyLevel", name: "Beauty", category: "retouch" },
+    { id: "smoothingLevel", name: "Smooth", category: "retouch" },
+    { id: "whiteningLevel", name: "Whiten", category: "retouch" },
+    { id: "eyeLevel", name: "Eyes", category: "reshape" },
+    { id: "faceSlimLevel", name: "Slim Face", category: "reshape" },
+  ]),
+  makeup: Object.freeze([
+    { id: "lipstick", name: "Lipstick", category: "makeup" },
+    { id: "blush", name: "Blush", category: "makeup" },
+    { id: "eyeliner", name: "Eyeliner", category: "makeup" },
+    { id: "eyeshadow", name: "Eyeshadow", category: "makeup" },
+    { id: "eyebrow", name: "Eyebrow", category: "makeup" },
+    { id: "contour", name: "Contour", category: "makeup" },
+  ]),
+  presets: Object.freeze([
+    { id: "none", name: "None", effects: createDefaultVideoEffects() },
+    { id: "natural", name: "Natural", effects: createNaturalBeautyEffects() },
+    { id: "glam", name: "Glam", effects: createGlamBeautyEffects() },
+    { id: "cute", name: "Cute", effects: createCuteBeautyEffects() },
+    { id: "stage", name: "Stage", effects: createStageBeautyEffects() },
+    { id: "sticker", name: "Sticker", effects: createVideoEffectPreset("sticker") },
+  ]),
+});
+
 function normalizeVideoEffects(effects = {}) {
   const normalized = {};
+
+  if ("preset" in effects) {
+    normalized.preset = normalizeVideoEffectPreset(effects.preset);
+  }
 
   if ("filter" in effects) {
     normalized.filter = effects.filter || "none";
@@ -2323,9 +3211,25 @@ function normalizeVideoEffects(effects = {}) {
     normalized.sticker = effects.sticker ?? "";
   }
 
+  if ("effectPackId" in effects || "effect_pack_id" in effects) {
+    normalized.effectPackId = effects.effectPackId || effects.effect_pack_id || "";
+  }
+
   if ("faceDetectEnabled" in effects || "face_detect_enabled" in effects) {
     normalized.faceDetectEnabled = Boolean(
       effects.faceDetectEnabled ?? effects.face_detect_enabled,
+    );
+  }
+
+  if ("faceLandmarksEnabled" in effects || "face_landmarks_enabled" in effects) {
+    normalized.faceLandmarksEnabled = Boolean(
+      effects.faceLandmarksEnabled ?? effects.face_landmarks_enabled,
+    );
+  }
+
+  if ("faceContourEnabled" in effects || "face_contour_enabled" in effects) {
+    normalized.faceContourEnabled = Boolean(
+      effects.faceContourEnabled ?? effects.face_contour_enabled,
     );
   }
 
@@ -2339,6 +3243,9 @@ function normalizeVideoEffects(effects = {}) {
     "whiteningLevel",
     "eyeLevel",
     "faceSlimLevel",
+    "filterIntensity",
+    "stickerIntensity",
+    "makeupIntensity",
   ].forEach((key) => {
     const snakeKey = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const value = effects[key] ?? effects[snakeKey];
@@ -2348,11 +3255,119 @@ function normalizeVideoEffects(effects = {}) {
     }
   });
 
+  if ("faceDetection" in effects || "face_detection" in effects) {
+    const options = effects.faceDetection ?? effects.face_detection;
+    normalized.faceDetection = isPlainObject(options) ? { ...options } : {};
+  }
+
   if ("makeup" in effects) {
     normalized.makeup = isPlainObject(effects.makeup) ? { ...effects.makeup } : {};
   }
 
   return normalized;
+}
+
+function normalizeVideoEffectPreset(preset = "none") {
+  const normalized = String(preset).trim().toLowerCase().replace(/-/g, "_");
+
+  if (["natural", "soft", "beauty"].includes(normalized)) {
+    return "natural";
+  }
+
+  if (["glam", "makeup"].includes(normalized)) {
+    return "glam";
+  }
+
+  if (["cute", "sticker_cute"].includes(normalized)) {
+    return "cute";
+  }
+
+  if (["stage", "live", "idol"].includes(normalized)) {
+    return "stage";
+  }
+
+  if (["sticker", "ar"].includes(normalized)) {
+    return "sticker";
+  }
+
+  if (["clear", "off", "none"].includes(normalized)) {
+    return "none";
+  }
+
+  return "natural";
+}
+
+function createDefaultVoiceEffects() {
+  return createVoiceEffectPreset("none");
+}
+
+function createVoiceEffectPreset(preset = "none") {
+  const normalized = normalizeVoicePreset(preset);
+  const base = {
+    preset: normalized,
+    enabled: normalized !== "none",
+    pitchSemitones: 0,
+    formantShift: 0,
+    robotLevel: 0,
+    echoLevel: 0,
+    reverbLevel: 0,
+  };
+
+  if (normalized === "deep") {
+    return { ...base, pitchSemitones: -5, formantShift: -0.35 };
+  }
+
+  if (normalized === "chipmunk") {
+    return { ...base, pitchSemitones: 5, formantShift: 0.35 };
+  }
+
+  if (normalized === "robot") {
+    return { ...base, robotLevel: 85 };
+  }
+
+  if (normalized === "echo") {
+    return { ...base, echoLevel: 55, reverbLevel: 35 };
+  }
+
+  if (normalized === "broadcast") {
+    return { ...base, pitchSemitones: -1, reverbLevel: 18 };
+  }
+
+  return { ...base, enabled: false };
+}
+
+function normalizeVoiceEffects(effects = {}) {
+  const preset = normalizeVoicePreset(effects.preset);
+  const defaults = createVoiceEffectPreset(preset);
+
+  return {
+    preset,
+    enabled: Boolean(effects.enabled ?? defaults.enabled) && preset !== "none",
+    pitchSemitones: clampNumber(
+      effects.pitchSemitones ?? effects.pitch_semitones ?? defaults.pitchSemitones,
+      -12,
+      12,
+    ),
+    formantShift: clampNumber(
+      effects.formantShift ?? effects.formant_shift ?? defaults.formantShift,
+      -1,
+      1,
+    ),
+    robotLevel: clampEffectLevel(effects.robotLevel ?? effects.robot_level ?? defaults.robotLevel),
+    echoLevel: clampEffectLevel(effects.echoLevel ?? effects.echo_level ?? defaults.echoLevel),
+    reverbLevel: clampEffectLevel(effects.reverbLevel ?? effects.reverb_level ?? defaults.reverbLevel),
+  };
+}
+
+function normalizeVoicePreset(value) {
+  const preset = String(value ?? "none").trim().toLowerCase();
+
+  if (preset === "deep" || preset === "male" || preset === "low") return "deep";
+  if (preset === "chipmunk" || preset === "child" || preset === "high") return "chipmunk";
+  if (preset === "robot" || preset === "robotic") return "robot";
+  if (preset === "echo" || preset === "reverb") return "echo";
+  if (preset === "broadcast" || preset === "studio" || preset === "radio") return "broadcast";
+  return "none";
 }
 
 function clampEffectLevel(value) {
@@ -2365,8 +3380,22 @@ function clampEffectLevel(value) {
   return Math.max(0, Math.min(100, Math.round(numericValue)));
 }
 
+function clampNumber(value, min, max) {
+  const numericValue = Number(value);
+
+  if (!Number.isFinite(numericValue)) {
+    return min;
+  }
+
+  return Math.max(min, Math.min(max, numericValue));
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
 function getAudioProcessingEnabled(mediaConstraints) {
@@ -2401,4 +3430,8 @@ function withNoiseCancellation(mediaConstraints, enabled) {
 
 function getErrorMessage(error) {
   return error instanceof Error ? error.message : "Something went wrong";
+}
+
+function getEventMessage(event, fallback) {
+  return event?.message ?? event?.error ?? fallback;
 }

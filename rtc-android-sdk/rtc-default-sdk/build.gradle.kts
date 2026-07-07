@@ -1,13 +1,13 @@
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-plugins {
-    id("com.android.library")
-    id("org.jetbrains.kotlin.android")
-}
+apply(plugin = "com.android.library")
+apply(plugin = "org.jetbrains.kotlin.android")
 
 val generatedRtcSdkDir = layout.buildDirectory.dir("generated/source/rtcSdk/main/kotlin")
 val sourceRtcSdkFile = rootProject.file("../android-app/RtcServiceSdk.kt")
+val localWebRtcJar = rootProject.file("../rtc_flutter_sdk/android/libs/webrtc-android-144.7559.09.jar")
+val localMediaRuntimeAar = rootProject.file("../rtc_flutter_sdk/android/libs/funint-media-runtime.aar")
 
 val generateRtcSdkSource by tasks.registering {
     inputs.file(sourceRtcSdkFile)
@@ -22,7 +22,7 @@ val generateRtcSdkSource by tasks.registering {
     }
 }
 
-android {
+extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
     namespace = "com.rtcone.sdk"
     compileSdk = 36
 
@@ -36,10 +36,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     sourceSets {
         getByName("main") {
             java.srcDir(generatedRtcSdkDir)
@@ -47,20 +43,45 @@ android {
     }
 }
 
+extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension>("kotlin") {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(generateRtcSdkSource)
 }
 
+tasks.matching { task ->
+    task.name.startsWith("extract") && task.name.endsWith("Annotations")
+}.configureEach {
+    enabled = false
+}
+
+listOf("debug", "release").forEach { variantName ->
+    val capitalizedVariant = variantName.replaceFirstChar { it.uppercase() }
+    val typedefFile = layout.buildDirectory
+        .file("intermediates/annotations_typedef_file/$variantName/extract${capitalizedVariant}Annotations/typedefs.txt")
+        .get()
+        .asFile
+
+    typedefFile.parentFile.mkdirs()
+    if (!typedefFile.exists()) {
+        typedefFile.writeText("")
+    }
+}
+
 dependencies {
-    api("io.github.webrtc-sdk:android:144.7559.09")
-    api("io.socket:socket.io-client:2.1.2") {
+    add("api", files(localWebRtcJar))
+    add("api", "io.socket:socket.io-client:2.1.2") {
         exclude(group = "org.json", module = "json")
     }
 }
 
 val bundleSelfContainedReleaseAar by tasks.registering {
     group = "build"
-    description = "Builds an integration-safe release AAR with WebRTC jars/native libs; Socket.IO, Engine.IO, OkHttp, and Okio stay external."
+    description = "Builds an integration-safe release AAR with local WebRTC jar/native libs; Socket.IO, Engine.IO, OkHttp, and Okio stay external."
 
     dependsOn("bundleReleaseAar")
 
@@ -70,6 +91,8 @@ val bundleSelfContainedReleaseAar by tasks.registering {
 
     inputs.file(releaseAar)
     inputs.files(runtimeClasspath)
+    inputs.file(localWebRtcJar)
+    inputs.file(localMediaRuntimeAar)
     outputs.file(selfContainedAar)
 
     doLast {
@@ -89,56 +112,10 @@ val bundleSelfContainedReleaseAar by tasks.registering {
 
         libsDir.mkdirs()
 
-        runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts.forEach { artifact ->
-            val group = artifact.moduleVersion.id.group
-
-            if (group !in setOf("io.github.webrtc-sdk")) {
-                return@forEach
-            }
-
-            val file = artifact.file
-            val safeName = artifact.file.nameWithoutExtension
-                .replace(Regex("[^A-Za-z0-9_.-]"), "-")
-
-            when (file.extension.lowercase()) {
-                "jar" -> {
-                    copy {
-                        from(file)
-                        into(libsDir)
-                        rename { "$safeName.jar" }
-                    }
-                }
-                "aar" -> {
-                    val dependencyDir = embeddedDir.resolve(safeName)
-
-                    copy {
-                        from(zipTree(file))
-                        into(dependencyDir)
-                    }
-
-                    dependencyDir.resolve("classes.jar")
-                        .takeIf { it.exists() }
-                        ?.copyTo(libsDir.resolve("$safeName.jar"), overwrite = true)
-
-                    dependencyDir.resolve("libs")
-                        .takeIf { it.exists() }
-                        ?.let { dependencyLibs ->
-                            copy {
-                                from(dependencyLibs)
-                                into(libsDir)
-                            }
-                        }
-
-                    dependencyDir.resolve("jni")
-                        .takeIf { it.exists() }
-                        ?.let { dependencyJni ->
-                            copy {
-                                from(dependencyJni)
-                                into(workDir.resolve("jni"))
-                            }
-                        }
-                }
-            }
+        copy {
+            from(zipTree(localMediaRuntimeAar))
+            include("jni/**")
+            into(workDir)
         }
 
         targetAar.parentFile.mkdirs()
@@ -154,34 +131,23 @@ val syncReleaseArtifacts by tasks.registering {
 
     val releaseAar = layout.buildDirectory.file("outputs/aar/rtc-default-sdk-release.aar")
     val selfContainedAar = layout.buildDirectory.file("outputs/aar/rtc-default-sdk-release-self-contained.aar")
-    val repositoryRoot = rootProject.file("..")
-    val flutterLocalMavenAar = rootProject.file(
-        "../rtc_flutter_sdk/android/local-maven/com/rtcone/rtc-default-sdk/0.1.0/rtc-default-sdk-0.1.0.aar"
-    )
-    val expoBridgeAar = rootProject.file(
-        "../RTCapp-main/modules/rtc-dashboard-sdk/android/libs/rtc-default-sdk-release.aar"
-    )
+    val downloadPortalAndroidAar = rootProject.file("../web/public/sdk/android-sdk-4.2.1.aar")
+    val flutterPackageAndroidAar = rootProject.file("../rtc_flutter_sdk/android/libs/android-sdk-4.2.1.aar")
 
     inputs.files(releaseAar, selfContainedAar)
     outputs.files(
-        repositoryRoot.resolve("rtc-default-sdk-release.aar"),
-        repositoryRoot.resolve("funint.online.aar"),
-        flutterLocalMavenAar,
-        expoBridgeAar
+        downloadPortalAndroidAar,
+        flutterPackageAndroidAar
     )
 
     doLast {
-        val release = releaseAar.get().asFile
         val selfContained = selfContainedAar.get().asFile
 
-        selfContained.copyTo(repositoryRoot.resolve("rtc-default-sdk-release.aar"), overwrite = true)
-        selfContained.copyTo(repositoryRoot.resolve("funint.online.aar"), overwrite = true)
+        downloadPortalAndroidAar.parentFile.mkdirs()
+        selfContained.copyTo(downloadPortalAndroidAar, overwrite = true)
 
-        flutterLocalMavenAar.parentFile.mkdirs()
-        release.copyTo(flutterLocalMavenAar, overwrite = true)
-
-        expoBridgeAar.parentFile.mkdirs()
-        selfContained.copyTo(expoBridgeAar, overwrite = true)
+        flutterPackageAndroidAar.parentFile.mkdirs()
+        selfContained.copyTo(flutterPackageAndroidAar, overwrite = true)
     }
 }
 

@@ -30,7 +30,23 @@ funint.online, www.funint.online {
 		reverse_proxy 127.0.0.1:4000
 	}
 
+	handle /admin/session* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/profile* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
 	handle /admin/billing* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/sdk-downloads* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /sdk-downloads* {
 		reverse_proxy 127.0.0.1:4000
 	}
 

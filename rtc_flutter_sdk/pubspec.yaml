@@ -1,6 +1,6 @@
 name: rtc_flutter_sdk
 description: Pure RTC Platform Flutter bridge for the Android RTC AAR.
-version: 0.1.0
+version: 0.1.2
 publish_to: "none"
 
 environment:

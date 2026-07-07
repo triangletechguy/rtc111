@@ -8,6 +8,12 @@ For client app setup with the `.aar` file, Gradle dependencies, runtime permissi
 
 Flutter apps should use `../rtc_flutter_sdk`, which wraps this AAR with a Dart `RtcFlutterSdk` API and an Android MethodChannel plugin.
 
+The main RTC service SDK is voice-first: `startVoiceRoom`, `startOneToOneVoiceCall`,
+`startGroupVoiceRoom`, and `startVoiceRoomWithYoutube` all keep camera disabled
+and use WebRTC audio processing/noise cancellation by default. YouTube playback
+is rendered by the host app; the SDK syncs selected video and playback state
+through the RTC room.
+
 ## Build
 
 ```bash
@@ -106,7 +112,7 @@ RtcServiceSdk.Config(
 )
 ```
 
-For normal audio rooms, use the audio-only helper so the SDK does not create a camera track:
+For normal voice rooms, use the audio-only helper so the SDK does not create a camera track:
 
 ```kotlin
 val rtc = RtcServiceSdk(
@@ -132,6 +138,21 @@ val rtc = RtcServiceSdk(
 rtc.connectAndJoin()
 ```
 
+For dashboard-token integrations that prefer the high-level session API:
+
+```kotlin
+val session = RtcDashboardSession.startVoiceRoom(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "room1",
+    listener = object : RtcDashboardSession.Listener {
+        override fun onConnected(roomId: String) {
+            // The service accepted the room join.
+        }
+    }
+)
+```
+
 One-to-one voice calls use a two-person room:
 
 ```kotlin
@@ -148,12 +169,30 @@ val rtc = RtcServiceSdk(
 rtc.connectAndJoin()
 ```
 
+Or use the dashboard-token session helper:
+
+```kotlin
+val session = RtcDashboardSession.startOneToOneVoiceCall(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "call-user-a-user-b",
+    listener = listener
+)
+```
+
 Group voice rooms use one peer connection per remote participant:
 
 ```kotlin
+val session = RtcDashboardSession.startGroupVoiceChat(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "group-voice-room-1",
+    listener = listener
+)
+
 val rtc = RtcServiceSdk(
     context = this,
-    config = RtcServiceSdk.Config.groupVoice(
+    config = RtcServiceSdk.Config.groupVoiceChat(
         signalingUrl = "https://funint.online",
         accessToken = tokenFromYourBackend,
         roomId = "group-voice-room-1"
@@ -167,10 +206,64 @@ Video room helpers:
 ```kotlin
 RtcServiceSdk.Config.videoCall(signalingUrl, accessToken, roomId)
 RtcServiceSdk.Config.oneToOneVideoCall(signalingUrl, accessToken, roomId)
-RtcServiceSdk.Config.groupVideo(signalingUrl, accessToken, roomId)
+RtcServiceSdk.Config.groupVideoChat(signalingUrl, accessToken, roomId)
 RtcServiceSdk.Config.soloVideoLive(signalingUrl, accessToken, roomId)
-RtcServiceSdk.Config.livePk(signalingUrl, accessToken, roomId)
+RtcServiceSdk.Config.liveVideoPk(signalingUrl, accessToken, roomId)
 RtcServiceSdk.Config.screenShare(signalingUrl, accessToken, roomId)
+```
+
+One-to-one video calling with a beauty preset:
+
+```kotlin
+val session = RtcDashboardSession.startOneToOneVideoCall(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "call-user-a-user-b",
+    listener = listener,
+    initialEffects = RtcServiceSdk.VideoEffects.natural().toJson()
+)
+
+session.applyLiveBeautyPreset("natural")
+session.setBeautyLevels(beautyLevel = 65, smoothingLevel = 55, whiteningLevel = 35)
+session.setVideoFilter("soft")
+```
+
+Solo video live with a host beauty preset:
+
+```kotlin
+val session = RtcDashboardSession.startSoloVideoLive(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "host-user-a-live",
+    listener = listener,
+    initialEffects = RtcServiceSdk.VideoEffects.glam().toJson()
+)
+
+session.applyLiveBeautyPreset("glam")
+session.setBeautyLevels(beautyLevel = 75, smoothingLevel = 65, whiteningLevel = 45)
+```
+
+Normal group video chat:
+
+```kotlin
+val session = RtcDashboardSession.startGroupVideoChat(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "group-video-room-1",
+    listener = listener
+)
+
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.groupVideoChat(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "group-video-room-1"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoin()
 ```
 
 One-to-one video, solo live, Live PK, screen share, and effects:
@@ -184,43 +277,131 @@ rtc.connectAndJoinSoloVideoLive(
     roomId = "host-user-a-live",
     initialEffects = RtcServiceSdk.VideoEffects.glam().toJson()
 )
+val pkSession = RtcDashboardSession.startLiveVideoPk(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "pk-room-1",
+    listener = listener
+)
 rtc.startLivePk(opponentUserId = "user-b")
 rtc.updateLivePkScore(hostScore = 120, opponentScore = 100)
 rtc.startScreenShare(resultData, mediaProjectionCallback)
 rtc.stopScreenShare()
+val effectCatalog = rtc.getVideoEffectCatalog()
+rtc.applyVideoEffectPreset("stage")
 rtc.setVideoFilter("soft")
 rtc.setAiFilter("portrait")
-rtc.setSticker("crown")
-rtc.setFaceDetectEnabled(true)
+rtc.setSticker("crown", intensity = 90)
+rtc.setFaceDetectionOptions(enabled = true, landmarksEnabled = true, minConfidence = 0.65)
 rtc.setBeautyLevels(beautyLevel = 65, smoothingLevel = 55, whiteningLevel = 35)
-rtc.setBeautyMakeup(JSONObject().put("lipstick", "rose"))
+rtc.setBeautyMakeup(
+    lipstick = "rose",
+    blush = "peach",
+    eyeliner = "soft",
+    eyeshadow = "champagne",
+    contour = "soft",
+    intensity = 85
+)
 rtc.applyLiveBeautyPreset("glam")
 ```
 
-The SDK synchronizes screen-share, beauty/filter/sticker/makeup, face-detect, and PK state. Use `setVideoEffectProcessor(...)` or `setCameraCapturer(...)` to plug in the app's native beauty, AI filter, sticker, makeup, and face-detection pipeline without adding UI code to the SDK. Default video/live token helpers include `screen_share`; custom backend tokens should include that permission before calling `startScreenShare(...)` or `setScreenShareEnabled(true)`.
+The SDK synchronizes screen-share, beauty/filter/sticker/makeup, face-detect, and PK state. Use `setVideoEffectProcessor(...)` or `setCameraCapturer(...)` to plug in the app's native beauty, AI filter, sticker, makeup, and face-detection pipeline without adding UI code to the SDK. Processors can call `reportFaceDetectionResult(result, broadcast = false)` for local face UI updates, or broadcast opt-in `face:detected` results to the room. Default video/live token helpers include `screen_share`; custom backend tokens should include that permission before calling `startScreenShare(...)` or `setScreenShareEnabled(true)`.
+
+High-level screen-share room:
+
+```kotlin
+val session = RtcDashboardSession.startScreenShareRoom(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "screen-share-room-1",
+    listener = listener
+)
+
+session.startScreenShare(resultData, mediaProjectionCallback)
+session.stopScreenShare()
+```
 
 Security helpers:
 
 ```kotlin
 rtc.checkSecurity("message or moderation text")
+rtc.checkAiSecurity("message or moderation text")
 rtc.reportSecurityIncident(message = "Voice abuse", category = "voice_abuse", severity = "high")
+rtc.reportAiSecurityIncident(message = "Voice abuse", category = "voice_abuse", severity = "high")
 ```
 
-For YouTube rooms, render YouTube in the host app and use the SDK to sync playback state:
+High-level dashboard sessions expose the same helpers:
 
 ```kotlin
-rtc.joinYoutubeRoom()
-rtc.setYoutubeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", title = "Room video")
+session.checkSecurity("message or moderation text", category = "chat")
+session.checkAiSecurity("message or moderation text", category = "chat")
+session.reportSecurityIncident(message = "Voice abuse", category = "voice_abuse", severity = "high")
+session.reportAiSecurityIncident(message = "Voice abuse", category = "voice_abuse", severity = "high")
+```
+
+For YouTube voice rooms, render YouTube in the host app and use the SDK to sync playback state:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.voiceRoomWithYoutube(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "watch-room-1"
+    ),
+    listener = object : RtcServiceSdk.Listener {
+        override fun onYoutubeStateChanged(state: JSONObject) {
+            // Update your app's YouTube player.
+        }
+    }
+)
+
+rtc.connectAndJoin()
+rtc.selectYoutubeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", title = "Room video")
 rtc.playYoutube(positionSeconds = 0.0)
 rtc.pauseYoutube(positionSeconds = 12.5)
 rtc.seekYoutube(positionSeconds = 45.0)
 ```
 
+The high-level dashboard-token wrapper exposes the same room mode:
+
+```kotlin
+val session = RtcDashboardSession.startVoiceRoomWithYoutube(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "watch-room-1"
+)
+
+session.selectYoutubeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", title = "Room video")
+session.playYoutube(positionSeconds = 0.0)
+```
+
 Noise cancellation can be attached to a button:
 
 ```kotlin
-rtc.setNoiseCancellationEnabled(true)
-rtc.setNoiseCancellationEnabled(false)
+val on = rtc.enableNoiseCancellation()
+val off = rtc.disableNoiseCancellation()
+val enabled = rtc.toggleNoiseCancellation()
+val current = rtc.isNoiseCancellationEnabled()
+```
+
+The high-level session wrapper exposes the same control:
+
+```kotlin
+val actual = session.setNoiseCancellationEnabled(true)
+val enabled = session.toggleNoiseCancellation()
+```
+
+Voice changer presets are SDK state controls and are broadcast to every room participant:
+
+```kotlin
+rtc.setVoiceChangerPreset("deep")
+rtc.setVoiceChangerPreset("chipmunk")
+rtc.setVoiceChangerPreset("robot")
+rtc.clearVoiceEffects()
+
+session.setVoiceChangerPreset("broadcast")
+session.clearVoiceEffects()
 ```
 
 Messages, comments, gifts, and room moderation are SDK calls, not UI:
@@ -229,11 +410,28 @@ Messages, comments, gifts, and room moderation are SDK calls, not UI:
 rtc.sendMessage("Hello")
 rtc.replyToMessage("msg-id", "Reply")
 rtc.sendComment("Nice")
-rtc.sendVoiceMessage("https://cdn.example/voice.webm", durationSeconds = 3.5)
-rtc.sendImageMessage("https://cdn.example/photo.webp", caption = "Look")
+rtc.replyToComment("comment-id", "Reply comment")
+rtc.sendVoiceMessage(
+    mediaUrl = "https://cdn.example/voice.webm",
+    durationSeconds = 3.5,
+    mimeType = "audio/webm",
+    replyToMessageId = "msg-id"
+)
+rtc.sendImageMessage(
+    mediaUrl = "https://cdn.example/photo.webp",
+    caption = "Look",
+    mimeType = "image/webp"
+)
+rtc.requestMessageHistory(limit = 50)
 rtc.unsendMessage("msg-id")
 rtc.deleteMessage("msg-id", forMe = true)
-rtc.sendGift("rose", "Rose", "https://cdn.example/rose.svga", assetType = "svga")
+rtc.sendGift(
+    giftId = "rose",
+    name = "Rose",
+    assetUrl = "https://cdn.example/rose.svga",
+    assetType = "svga",
+    quantity = 1
+)
 
 rtc.updateRoomProfile(name = "Live Room", profilePictureUrl = "https://cdn.example/room.webp")
 rtc.updateRoomMicAmount(6)

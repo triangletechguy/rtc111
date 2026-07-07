@@ -1,0 +1,22 @@
+name: voice_chat_flutter_app
+description: Original Hapi-style voice chat room Flutter app UI with RTC-ready service layer.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  funint_rtc_module:
+    path: ../funint_rtc_module
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

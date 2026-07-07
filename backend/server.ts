@@ -1,317 +1,95 @@
 import express, { type NextFunction, type Request, type Response } from "express";
-import { existsSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import http from "http";
-import jwt, { type JwtPayload, type SignOptions } from "jsonwebtoken";
+import jwt, { type JwtPayload } from "jsonwebtoken";
 import path from "path";
-import { createHash, randomUUID } from "crypto";
+import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { Server, type Socket } from "socket.io";
+import {
+  DASHBOARD_ADMIN_SESSION_TTL_MS,
+  DEFAULT_BILLING_PACKAGE_ID,
+  DEFAULT_BILLING_PACKAGES,
+  DEFAULT_CLIENT_APP_ID,
+  DEFAULT_DASHBOARD_ADMIN_EMAIL,
+  DEFAULT_DASHBOARD_ADMIN_PASSWORD,
+  DEFAULT_ROOM_CAPACITY,
+  HOST,
+  PORT,
+  RTC_ADMIN_KEY,
+  RTC_API_KEY,
+  RTC_APP_KEY,
+  RTC_BILLING_RATE_PER_MINUTE,
+  RTC_ICE_SERVERS,
+  RTC_PLATFORM_STORE_FILE,
+  RTC_TEST000_APP_ID,
+  RTC_TEST000_APP_KEY,
+  RTC_TEST000_APP_SECRET,
+  RTC_TOKEN_EXPIRES_IN,
+  RTC_TOKEN_ISSUER,
+  RTC_TOKEN_SECRET,
+} from "./src/config";
+import { findExistingPath } from "./src/files";
+import {
+  normalizeServiceStatus,
+  readBoolean,
+  readPermissions,
+  readPositiveNumber,
+  readRecord,
+  readString,
+  readStringArray,
+} from "./src/requestReaders";
+import { registerHttpRoutes } from "./src/httpRoutes";
+import { registerRootRoute } from "./src/rootRoute";
+import { registerSdkDownloadRoutes } from "./src/sdkDownloads";
+import { registerSocketHandlers } from "./src/socketHandlers";
+import type {
+  BillingPackage,
+  ChatMessageKind,
+  ChatMessageRecord,
+  ChatMessageReplyPreview,
+  ClientApp,
+  ClientAuthedRequest,
+  DashboardAdminProfile,
+  DashboardAdminSession,
+  DashboardAdminUserRecord,
+  DashboardDeveloperRecord,
+  DashboardRecord,
+  ExternalUser,
+  GiftRecord,
+  LivePkState,
+  ManualMinuteAdjustment,
+  ParticipantState,
+  PersistentPlatformStore,
+  RoomAnnouncement,
+  RoomHistoryRecord,
+  RoomRecord,
+  RtcAccessToken,
+  RtcPermission,
+  SecurityIncident,
+  SessionRecord,
+  StoredApiKey,
+  StoredRtcToken,
+  UserBlockRecord,
+  VideoEffectState,
+  VoiceEffectState,
+  YoutubeRoomState,
+} from "./src/types";
 
 const app = express();
 app.use(express.json());
 
-const PORT = Number(process.env.PORT ?? 4000);
-const HOST = process.env.HOST ?? "0.0.0.0";
-const RTC_TOKEN_ISSUER = "rtc-platform";
-const RTC_TOKEN_SECRET = process.env.RTC_TOKEN_SECRET ?? "rtc-dev-secret-change-me";
-const RTC_TOKEN_EXPIRES_IN: SignOptions["expiresIn"] = "1h";
-const RTC_API_KEY = process.env.RTC_API_KEY ?? "rtc-dev-api-key";
-const RTC_APP_KEY = process.env.RTC_APP_KEY ?? "rtc-dev-app-key";
-const RTC_ADMIN_KEY = process.env.RTC_ADMIN_KEY ?? "rtc-admin-dev-key";
-const RTC_TEST000_APP_ID = process.env.RTC_TEST000_APP_ID ?? "test000";
-const RTC_TEST000_APP_KEY = process.env.RTC_TEST000_APP_KEY ?? "rtc-test000-dev-app-key";
-const RTC_TEST000_APP_SECRET = process.env.RTC_TEST000_APP_SECRET ?? "rtc-test000-dev-app-secret";
-const DEFAULT_ROOM_CAPACITY = Number(process.env.RTC_DEFAULT_ROOM_CAPACITY ?? 8);
-const parsedBillingRate = Number(process.env.RTC_BILLING_RATE_PER_MINUTE ?? 0);
-const RTC_BILLING_RATE_PER_MINUTE =
-  Number.isFinite(parsedBillingRate) && parsedBillingRate > 0 ? parsedBillingRate : 0;
-const DEFAULT_CLIENT_APP_ID = "local-rtc-client";
-
-type RtcPermission =
-  | "join"
-  | "publish_audio"
-  | "publish_video"
-  | "screen_share"
-  | "chat"
-  | "signal"
-  | "moderate"
-  | string;
-
-type RtcAccessToken = JwtPayload & {
-  scope: "rtc";
-  appId: string;
-  appKey?: string;
-  userId: string;
-  externalUserId?: string;
-  roomId?: string;
-  role: string;
-  rtcMode: string;
-  permissions: RtcPermission[];
-};
-
-type ClientApp = {
-  id: string;
-  appKey: string;
-  name: string;
-  environment: string;
-  region: string;
-  platforms: string[];
-  enabledFeatures: string[];
-  status: string;
-  packageName?: string;
-  bundleId?: string;
-  webhookUrl?: string;
-  allowedOrigins: string[];
-  usageLimits: Record<string, unknown>;
-  securitySettings: Record<string, unknown>;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type StoredApiKey = {
-  id: string;
-  appId: string;
-  secret: string;
-  secretHash: string;
-  label: string;
-  createdAt: string;
-  lastUsedAt?: string;
-  revokedAt?: string;
-};
-
-type ExternalUser = {
-  appId: string;
-  externalUserId: string;
-  name: string;
-  email: string;
-  avatarUrl?: string;
-  status: string;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type RoomRecord = {
-  appId: string;
-  id: string;
-  name: string;
-  profilePictureUrl?: string;
-  roomType: string;
-  privacyType: string;
-  maxParticipants: number;
-  maxMicCount: number;
-  chatEnabled: boolean;
-  joinEnabled: boolean;
-  entryNotificationsEnabled: boolean;
-  password?: string;
-  theme: Record<string, unknown>;
-  announcement?: RoomAnnouncement;
-  superAdmins: string[];
-  admins: string[];
-  likeCount: number;
-  shareCount: number;
-  createdBy?: string;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type SessionRecord = {
-  id: string;
-  appId: string;
-  roomId: string;
-  userId: string;
-  externalUserId?: string;
-  role: string;
-  rtcMode: string;
-  micEnabled: boolean;
-  cameraEnabled: boolean;
-  speakerEnabled: boolean;
-  noiseCancellationEnabled: boolean;
-  permissions: RtcPermission[];
-  startedAt: string;
-  endedAt?: string;
-};
-
-type ParticipantState = {
-  socketId: string;
-  appId: string;
-  roomId: string;
-  userId: string;
-  externalUserId?: string;
-  role: string;
-  rtcMode: string;
-  micEnabled: boolean;
-  cameraEnabled: boolean;
-  speakerEnabled: boolean;
-  noiseCancellationEnabled: boolean;
-  screenShareEnabled: boolean;
-  videoEffects: VideoEffectState;
-  permissions: RtcPermission[];
-  joinedAt: string;
-  lastSeenAt: string;
-};
-
-type VideoEffectState = {
-  filter: string;
-  aiFilter: string;
-  sticker: string;
-  faceDetectEnabled: boolean;
-  beautyEnabled: boolean;
-  beautyLevel: number;
-  smoothingLevel: number;
-  whiteningLevel: number;
-  eyeLevel: number;
-  faceSlimLevel: number;
-  makeup: Record<string, unknown>;
-  updatedAt?: string;
-};
-
-type YoutubeRoomState = {
-  appId: string;
-  roomId: string;
-  videoId: string;
-  videoUrl?: string;
-  title?: string;
-  playbackState: "ready" | "playing" | "paused" | "stopped";
-  positionSeconds: number;
-  updatedAt: string;
-  updatedBy: string;
-};
-
-type LivePkState = {
-  appId: string;
-  roomId: string;
-  status: "idle" | "matching" | "active" | "ended";
-  hostUserId: string;
-  opponentUserId?: string;
-  hostScore: number;
-  opponentScore: number;
-  startedAt?: string;
-  endedAt?: string;
-  updatedAt: string;
-  metadata: Record<string, unknown>;
-};
-
-type RoomAnnouncement = {
-  id: string;
-  text: string;
-  pinned: boolean;
-  createdBy: string;
-  updatedAt: string;
-};
-
-type ChatMessageKind = "message" | "comment" | "voice" | "image";
-
-type ChatMessageRecord = {
-  id: string;
-  appId: string;
-  roomId: string;
-  senderSocketId: string;
-  senderUserId: string;
-  senderExternalUserId?: string;
-  kind: ChatMessageKind;
-  text: string;
-  mediaUrl?: string;
-  mimeType?: string;
-  durationSeconds?: number;
-  replyToMessageId?: string;
-  status: "sent" | "unsent" | "deleted";
-  deletedForUserIds: string[];
-  security: ReturnType<typeof evaluateSecurityContent>;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type GiftRecord = {
-  id: string;
-  appId: string;
-  roomId: string;
-  senderSocketId: string;
-  senderUserId: string;
-  senderExternalUserId?: string;
-  giftId: string;
-  name: string;
-  assetUrl: string;
-  assetType: string;
-  quantity: number;
-  receiverUserId?: string;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-};
-
-type RoomHistoryRecord = {
-  id: string;
-  appId: string;
-  roomId: string;
-  targetUserId: string;
-  targetSocketId?: string;
-  actorUserId: string;
-  reason: string;
-  permanent: boolean;
-  expiresAt?: string;
-  active: boolean;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type UserBlockRecord = {
-  id: string;
-  appId: string;
-  blockerUserId: string;
-  blockedUserId: string;
-  reason: string;
-  active: boolean;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type SecurityIncident = {
-  id: string;
-  appId: string;
-  roomId?: string;
-  reporterSocketId?: string;
-  reporterUserId?: string;
-  targetUserId?: string;
-  category: string;
-  severity: "low" | "medium" | "high";
-  message: string;
-  blocked: boolean;
-  createdAt: string;
-  metadata: Record<string, unknown>;
-};
-
-type StoredRtcToken = {
-  token: string;
-  tokenId: string;
-  appId: string;
-  appKey?: string;
-  userId: string;
-  externalUserId?: string;
-  roomId?: string;
-  role: string;
-  rtcMode: string;
-  permissions: RtcPermission[];
-  issuedAt: string;
-  appSecretId?: string;
-  expiresAt?: string;
-  revokedAt?: string;
-  lastUsedAt?: string;
-};
-
-type ClientAuthedRequest = Request & {
-  clientApp?: ClientApp;
-  clientApiKey?: StoredApiKey;
-};
+const billingPackages: BillingPackage[] = DEFAULT_BILLING_PACKAGES.map((billingPackage) => ({ ...billingPackage }));
 
 const clientApps = new Map<string, ClientApp>();
 const apiKeysBySecret = new Map<string, StoredApiKey>();
 const users = new Map<string, ExternalUser>();
 const rooms = new Map<string, RoomRecord>();
 const sessions = new Map<string, SessionRecord>();
+const manualMinuteAdjustments: ManualMinuteAdjustment[] = [];
+const dashboardDevelopers = new Map<string, DashboardDeveloperRecord>();
+const dashboardAdminUsers = new Map<string, DashboardAdminUserRecord>();
+const dashboardRecords = new Map<string, DashboardRecord>();
+const dashboardAdminSessions = new Map<string, DashboardAdminSession>();
 const activeSessionByUserRoom = new Map<string, string>();
 const roomParticipants = new Map<string, Map<string, ParticipantState>>();
 const youtubeRoomStates = new Map<string, YoutubeRoomState>();
@@ -323,6 +101,7 @@ const roomChatBanHistory = new Map<string, RoomHistoryRecord[]>();
 const userBlockHistory = new Map<string, UserBlockRecord[]>();
 const roomLikeUsers = new Map<string, Set<string>>();
 const securityIncidents: SecurityIncident[] = [];
+let dashboardAdminProfile: DashboardAdminProfile | null = null;
 
 /**
  * IMPORTANT:
@@ -335,6 +114,8 @@ const issuedRtcTokens = new Map<string, StoredRtcToken>();
 
 let nextRoomId = 1;
 
+loadPersistentPlatformStore();
+bootstrapDashboardAdminProfile();
 bootstrapDefaultClientApp();
 bootstrapConfiguredClientApp();
 
@@ -345,6 +126,14 @@ const webDistDir = findExistingPath([
   path.resolve(__dirname, "../../web/dist"),
 ]);
 const webIndexFile = webDistDir ? path.join(webDistDir, "index.html") : "";
+const cloudPlatformDir = findExistingPath([
+  path.resolve(process.cwd(), "../rtc-cloud-platform"),
+  path.resolve(process.cwd(), "rtc-cloud-platform"),
+  path.resolve(__dirname, "../rtc-cloud-platform"),
+  path.resolve(__dirname, "../../rtc-cloud-platform"),
+]);
+const cloudPlatformIndexFile = cloudPlatformDir ? path.join(cloudPlatformDir, "index.html") : "";
+const cloudPlatformDashboardFile = cloudPlatformDir ? path.join(cloudPlatformDir, "super-admin-dashboard.html") : "";
 
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -373,68 +162,16 @@ if (webDistDir) {
   app.use(express.static(webDistDir));
 }
 
-app.get("/", (_req, res) => {
-  if (webIndexFile && existsSync(webIndexFile)) {
-    res.sendFile(webIndexFile);
-    return;
-  }
+if (cloudPlatformDir) {
+  app.use("/cloud", express.static(cloudPlatformDir));
+  app.use("/rtc-cloud-platform", express.static(cloudPlatformDir));
+  app.get("/admin-dashboard", (_req, res) => {
+    res.sendFile(existsSync(cloudPlatformDashboardFile) ? cloudPlatformDashboardFile : cloudPlatformIndexFile);
+  });
+}
 
-  res.type("html").send(`
-    <!doctype html>
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>RTC Backend</title>
-        <style>
-          body {
-            margin: 0;
-            min-height: 100vh;
-            display: grid;
-            place-items: center;
-            background: #f6f8fb;
-            color: #172026;
-            font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-          }
-          main {
-            width: min(720px, calc(100% - 32px));
-            padding: 28px;
-            border: 1px solid #d9e0e8;
-            border-radius: 8px;
-            background: #fff;
-            box-shadow: 0 18px 45px rgba(21, 34, 50, 0.08);
-          }
-          h1 {
-            margin: 0 0 8px;
-            font-size: 32px;
-            line-height: 1.1;
-          }
-          p {
-            margin: 0 0 14px;
-            color: #52606c;
-          }
-          code {
-            display: inline-block;
-            padding: 3px 6px;
-            border-radius: 4px;
-            background: #eef2f7;
-            color: #172026;
-          }
-        </style>
-      </head>
-      <body>
-        <main>
-          <h1>RTC Backend is running</h1>
-          <p>Socket.IO signaling is listening on <code>localhost:${PORT}</code>.</p>
-          <p>Health check: <code>/health</code></p>
-          <p>Admin API: <code>/admin/apps</code>, <code>/admin/billing/companies</code></p>
-          <p>Compatibility token endpoint: <code>POST /rtc-token</code></p>
-          <p>Client API: <code>/client/me</code>, <code>/client/users/sync</code>, <code>/client/rooms</code>, <code>/client/rtc/token</code>, <code>/client/rtc/session/start</code>, <code>/client/rtc/session/end</code>, <code>/client/billing/usage</code></p>
-        </main>
-      </body>
-    </html>
-  `);
-});
+registerSdkDownloadRoutes(app, { requireAdminAuth });
+registerRootRoute(app, { port: PORT, webIndexFile });
 
 app.get("/health", (_req, res) => {
   cleanupExpiredTokens();
@@ -465,654 +202,174 @@ app.get("/health", (_req, res) => {
   });
 });
 
-app.get("/admin/apps", requireAdminAuth, (_req, res) => {
+app.get("/rtc/ice-servers", (_req, res) => {
   res.json({
-    apps: Array.from(clientApps.values()).map(serializeClientApp),
+    iceServers: RTC_ICE_SERVERS,
+    ice_servers: RTC_ICE_SERVERS,
   });
 });
 
-app.get("/admin/billing/companies", requireAdminAuth, (_req, res) => {
-  const generatedAt = new Date().toISOString();
-  const billing = Array.from(clientApps.values()).map((clientApp) =>
-    getCompanyBillingSummary(clientApp.id, { generatedAt }),
+app.post("/admin/session", (req, res) => {
+  const email = normalizeDashboardAdminEmail(
+    req.body?.email ?? req.body?.adminEmail ?? req.body?.admin_email ?? req.body?.gmail,
+  );
+  const password = readString(req.body?.password ?? req.body?.adminPassword ?? req.body?.admin_password);
+
+  if (!email || !password || !verifyDashboardAdminCredentials(email, password)) {
+    res.status(401).json({ error: "Invalid admin email or password" });
+    return;
+  }
+
+  const session = createDashboardAdminSession(getDashboardAdminProfile().email);
+
+  res.json({
+    admin: serializeDashboardAdminProfile(getDashboardAdminProfile()),
+    token: session.token,
+    expiresAt: session.expiresAt,
+    expires_at: session.expiresAt,
+  });
+});
+
+app.get("/admin/profile", requireAdminAuth, (_req, res) => {
+  res.json({
+    admin: serializeDashboardAdminProfile(getDashboardAdminProfile()),
+  });
+});
+
+app.patch("/admin/profile", requireAdminAuth, (req, res) => {
+  const profile = getDashboardAdminProfile();
+  const currentPassword = readString(
+    req.body?.currentPassword ?? req.body?.current_password ?? req.body?.oldPassword ?? req.body?.old_password,
+  );
+  const requestedEmail = normalizeDashboardAdminEmail(req.body?.email ?? req.body?.adminEmail ?? req.body?.admin_email);
+  const requestedPassword = readString(
+    req.body?.password ?? req.body?.newPassword ?? req.body?.new_password,
   );
 
-  res.json({
-    generatedAt,
-    generated_at: generatedAt,
-    ratePerMinute: RTC_BILLING_RATE_PER_MINUTE,
-    rate_per_minute: RTC_BILLING_RATE_PER_MINUTE,
-    currency: "USD",
-    paymentGateway: false,
-    payment_gateway: false,
-    billing,
-    companies: billing,
-  });
-});
-
-app.post("/admin/apps", requireAdminAuth, (req, res) => {
-  const name = readString(req.body?.name) || readString(req.body?.app_name);
-
-  if (!name) {
-    res.status(400).json({ error: "name is required" });
+  if (!currentPassword) {
+    res.status(400).json({ error: "Current admin password is required" });
     return;
   }
 
-  const requestedAppId = readString(req.body?.app_id) || readString(req.body?.appId);
-  const packageName = readString(req.body?.package_name) || readString(req.body?.packageName);
-  const bundleId = readString(req.body?.bundle_id) || readString(req.body?.bundleId);
-  const environment = readString(req.body?.environment) || "development";
-  const region = readString(req.body?.region) || "global";
-  const appType = readString(req.body?.app_type) || readString(req.body?.appType);
-  const allowedOrigins = readStringArray(req.body?.allowed_origins ?? req.body?.allowedOrigins);
-  const requestedPlatforms = readStringArray(req.body?.platforms);
-  const requestedFeatures = readStringArray(req.body?.enabled_features ?? req.body?.enabledFeatures);
-  const webhookUrl = readString(req.body?.webhook_url) || readString(req.body?.webhookUrl);
-  const usageLimits = readRecord(req.body?.usage_limits ?? req.body?.usageLimits) ?? defaultUsageLimits();
-  const securitySettings = readRecord(req.body?.security_settings ?? req.body?.securitySettings) ?? defaultSecuritySettings();
-  const metadata = {
-    ...(readRecord(req.body?.metadata) ?? {}),
-    ...(appType ? { appType } : {}),
-  };
-  const keyLabel = readString(req.body?.key_label) || readString(req.body?.keyLabel) || "Production App Secret";
-  const appId = createUniqueAppId(requestedAppId || name);
-  const { app: clientApp, apiKey } = createClientApp({
-    id: appId,
-    name,
-    environment,
-    region,
-    platforms: requestedPlatforms.length > 0 ? requestedPlatforms : inferPlatforms({ packageName, bundleId }),
-    enabledFeatures: requestedFeatures.length > 0 ? requestedFeatures : defaultEnabledFeatures(appType),
-    packageName,
-    bundleId,
-    webhookUrl,
-    allowedOrigins,
-    usageLimits,
-    securitySettings,
-    metadata,
-    keyLabel,
-  });
-  const serializedApp = serializeClientApp(clientApp);
-  const serializedServerKey = serializeApiKey(apiKey, true);
-  const publicBaseUrl = getPublicBaseUrl(req);
-
-  res.status(201).json({
-    project: serializedApp,
-    app: serializedApp,
-    projectId: clientApp.id,
-    project_id: clientApp.id,
-    appId: clientApp.id,
-    app_id: clientApp.id,
-    appKey: clientApp.appKey,
-    app_key: clientApp.appKey,
-    appSecret: apiKey.secret,
-    app_secret: apiKey.secret,
-    apiKey: serializedServerKey,
-    api_key: apiKey.secret,
-    serverKey: serializedServerKey,
-    server_key: serializedServerKey,
-    serverSecret: apiKey.secret,
-    server_secret: apiKey.secret,
-    integration: {
-      apiBaseUrl: publicBaseUrl,
-      api_base_url: publicBaseUrl,
-      projectId: clientApp.id,
-      project_id: clientApp.id,
-      appId: clientApp.id,
-      app_id: clientApp.id,
-      appKey: clientApp.appKey,
-      app_key: clientApp.appKey,
-      appSecret: apiKey.secret,
-      app_secret: apiKey.secret,
-      authorizationHeader: `Bearer ${apiKey.secret}`,
-      authorization_header: `Bearer ${apiKey.secret}`,
-      serverAuthorizationHeader: `Bearer ${apiKey.secret}`,
-      server_authorization_header: `Bearer ${apiKey.secret}`,
-    },
-  });
-});
-
-app.get("/admin/apps/:appId", requireAdminAuth, (req, res) => {
-  const appId = readString(req.params.appId);
-  const clientApp = clientApps.get(appId);
-
-  if (!clientApp) {
-    res.status(404).json({ error: "Client app not found" });
+  if (!verifyDashboardAdminPassword(currentPassword, profile)) {
+    res.status(401).json({ error: "Current admin password is incorrect" });
     return;
   }
 
-  res.json({
-    app: serializeClientApp(clientApp),
-    apiKeys: Array.from(apiKeysBySecret.values())
-      .filter((apiKey) => apiKey.appId === appId)
-      .map((apiKey) => serializeApiKey(apiKey)),
-  });
-});
-
-app.delete("/admin/apps/:appId", requireAdminAuth, (req, res) => {
-  const appId = readString(req.params.appId);
-  const clientApp = clientApps.get(appId);
-
-  if (!clientApp) {
-    res.status(404).json({ deleted: false, error: "Client app not found" });
+  if (requestedEmail && !isValidDashboardAdminEmail(requestedEmail)) {
+    res.status(400).json({ error: "Enter a valid admin email address" });
     return;
   }
 
-  if (appId === DEFAULT_CLIENT_APP_ID) {
-    res.status(400).json({
-      deleted: false,
-      error: "The default local development client app cannot be deleted",
-    });
+  if (requestedPassword && requestedPassword.length < 6) {
+    res.status(400).json({ error: "New admin password must be at least 6 characters" });
     return;
   }
 
-  const deleted = deleteClientApp(appId);
-
-  res.json({
-    deleted: true,
-    app: serializeClientApp(clientApp),
-    ...deleted,
-  });
-});
-
-app.get("/admin/apps/:appId/billing", requireAdminAuth, (req, res) => {
-  const appId = readString(req.params.appId);
-  const clientApp = clientApps.get(appId);
-
-  if (!clientApp) {
-    res.status(404).json({ error: "Client app not found" });
-    return;
-  }
-
-  const generatedAt = new Date().toISOString();
-
-  res.json({
-    generatedAt,
-    generated_at: generatedAt,
-    billing: getCompanyBillingSummary(appId, {
-      generatedAt,
-      includeSessions: true,
-    }),
-  });
-});
-
-app.post("/admin/apps/:appId/keys", requireAdminAuth, (req, res) => {
-  const appId = readString(req.params.appId);
-  const clientApp = clientApps.get(appId);
-
-  if (!clientApp) {
-    res.status(404).json({ error: "Client app not found" });
-    return;
-  }
-
-  const apiKey = createApiKey({
-    appId,
-    label: readString(req.body?.label) || readString(req.body?.key_label) || "Rotated App Secret",
-  });
-
-  res.status(201).json({
-    app: serializeClientApp(clientApp),
-    appSecret: apiKey.secret,
-    app_secret: apiKey.secret,
-    apiKey: serializeApiKey(apiKey, true),
-    api_key: apiKey.secret,
-    serverKey: serializeApiKey(apiKey, true),
-    server_key: serializeApiKey(apiKey, true),
-    serverSecret: apiKey.secret,
-    server_secret: apiKey.secret,
-  });
-});
-
-app.post("/admin/apps/:appId/keys/:keyId/revoke", requireAdminAuth, (req, res) => {
-  const appId = readString(req.params.appId);
-  const keyId = readString(req.params.keyId);
-  const apiKey = findApiKeyById(appId, keyId);
-
-  if (!apiKey) {
-    res.status(404).json({ revoked: false, error: "App Secret not found" });
-    return;
-  }
-
-  apiKey.revokedAt = new Date().toISOString();
-
-  res.json({
-    revoked: true,
-    apiKey: serializeApiKey(apiKey),
-  });
-});
-
-app.post("/rtc-token", (req, res) => {
-  const requestedAppId = readString(req.body?.appId) || readString(req.body?.app_id);
-  const requestedAppKey = readString(req.body?.appKey) || readString(req.body?.app_key);
-  const roomId = readString(req.body?.roomId) || "room1";
-  const userId = readString(req.body?.userId) || `web-${randomUUID()}`;
-  const role = readString(req.body?.role) || "publisher";
-  const rtcMode = readString(req.body?.rtcMode) || readString(req.body?.rtc_mode) || "video";
-  const permissions = readPermissions(req.body?.permissions, defaultPermissionsForRtcMode(rtcMode));
-  let tokenApp = clientApps.get(DEFAULT_CLIENT_APP_ID);
-
-  if (requestedAppId || requestedAppKey) {
-    if (!requestedAppId || !requestedAppKey) {
-      res.status(400).json({ error: "appId and appKey are both required for app-scoped test tokens" });
-      return;
-    }
-
-    tokenApp = clientApps.get(requestedAppId);
-
-    if (!tokenApp) {
-      res.status(404).json({ error: "RTC app was not found" });
-      return;
-    }
-
-    if (tokenApp.appKey !== requestedAppKey) {
-      res.status(403).json({ error: "appKey does not match the RTC app" });
-      return;
-    }
-  }
-
-  if (!tokenApp) {
-    res.status(500).json({ error: "Default RTC app is not configured" });
-    return;
-  }
-
-  const appSecret = getPrimaryAppSecret(tokenApp.id);
-
-  if (!appSecret) {
-    res.status(500).json({ error: "RTC app does not have an active Server Secret" });
-    return;
-  }
-
-  ensureExternalUser(tokenApp.id, userId);
-  ensureRoomForRtcMode(tokenApp.id, roomId, rtcMode);
-
-  res.json(issueToken({
-    appId: tokenApp.id,
-    appSecretId: appSecret.id,
-    signingSecret: appSecret.secret,
-    roomId,
-    userId,
-    externalUserId: userId,
-    role,
-    rtcMode,
-    permissions,
-  }));
-});
-
-app.get("/client/me", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-
-  res.json({
-    app: serializeClientApp(clientApp),
-    id: clientApp.id,
-    name: clientApp.name,
-    environment: process.env.NODE_ENV ?? "development",
-    tokenIssuer: RTC_TOKEN_ISSUER,
-    capabilities: [
-      "users.sync",
-      "rooms.create",
-      "rooms.state",
-      "project.credentials",
-      "project.app_secret",
-      "rtc.token",
-      "rtc.session.start",
-      "rtc.session.end",
-      "rtc.signaling",
-      "rtc.media_state",
-      "rtc.audio_room",
-      "rtc.one_to_one_voice_call",
-      "rtc.group_voice_chat",
-      "rtc.video_call",
-      "rtc.group_video_chat",
-      "rtc.solo_video_live",
-      "rtc.live_video_pk",
-      "rtc.screen_share",
-      "rtc.video_effects",
-      "rtc.youtube_room",
-      "rtc.ai_security",
-      "rtc.token.saved_validation",
-      "rtc.connection_indicator",
-      "billing.usage",
-    ],
-  });
-});
-
-app.post("/client/users/sync", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const externalUserId = readString(req.body?.external_user_id) || readString(req.body?.externalUserId);
-
-  if (!externalUserId) {
-    res.status(400).json({ error: "external_user_id is required" });
-    return;
-  }
-
-  const now = new Date().toISOString();
-  const existing = users.get(scopedKey(clientApp.id, externalUserId));
-  const user: ExternalUser = {
-    appId: clientApp.id,
-    externalUserId,
-    name: readString(req.body?.name) || existing?.name || externalUserId,
-    email: readString(req.body?.email) || existing?.email || "",
-    avatarUrl: readString(req.body?.avatar_url) || readString(req.body?.avatarUrl) || existing?.avatarUrl,
-    status: readString(req.body?.status) || existing?.status || "active",
-    metadata: readRecord(req.body?.metadata) ?? existing?.metadata ?? {},
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
+  const updatedProfile: DashboardAdminProfile = {
+    ...profile,
+    email: requestedEmail || profile.email,
+    updatedAt: new Date().toISOString(),
   };
 
-  users.set(scopedKey(clientApp.id, externalUserId), user);
-  res.status(existing ? 200 : 201).json({ user });
-});
+  if (requestedPassword) {
+    updatedProfile.passwordSalt = createDashboardAdminPasswordSalt();
+    updatedProfile.passwordHash = hashDashboardAdminPassword(requestedPassword, updatedProfile.passwordSalt);
+  }
 
-app.get("/client/rooms", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
+  dashboardAdminProfile = updatedProfile;
+  dashboardAdminSessions.clear();
+  const session = createDashboardAdminSession(updatedProfile.email);
+  savePersistentPlatformStore();
 
   res.json({
-    rooms: Array.from(rooms.values())
-      .filter((room) => room.appId === clientApp.id)
-      .map(serializeRoom),
+    admin: serializeDashboardAdminProfile(updatedProfile),
+    token: session.token,
+    expiresAt: session.expiresAt,
+    expires_at: session.expiresAt,
   });
 });
 
-app.post("/client/rooms", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const externalUserId = readString(req.body?.external_user_id) || readString(req.body?.externalUserId);
-  const roomId = readString(req.body?.room_id) || readString(req.body?.roomId) || String(nextRoomId++);
-  const roomType = readString(req.body?.room_type) || readString(req.body?.roomType) || "voice";
-  const defaultCapacity = getDefaultRoomCapacityForMode(roomType);
-  let room = ensureRoom(clientApp.id, roomId, {
-    name: readString(req.body?.name) || `Room ${roomId}`,
-    profilePictureUrl: readString(req.body?.profile_picture_url) || readString(req.body?.profilePictureUrl),
-    roomType,
-    privacyType: readString(req.body?.privacy_type) || readString(req.body?.privacyType) || "public",
-    maxParticipants: readPositiveNumber(req.body?.max_participants)
-      ?? readPositiveNumber(req.body?.maxParticipants)
-      ?? readPositiveNumber(req.body?.max_mic_count)
-      ?? readPositiveNumber(req.body?.maxMicCount)
-      ?? defaultCapacity.maxParticipants,
-    maxMicCount: readPositiveNumber(req.body?.max_mic_count)
-      ?? readPositiveNumber(req.body?.maxMicCount)
-      ?? defaultCapacity.maxMicCount,
-    chatEnabled: readBoolean(req.body?.chat_enabled, readBoolean(req.body?.chatEnabled, true)),
-    joinEnabled: readBoolean(req.body?.join_enabled, readBoolean(req.body?.joinEnabled, true)),
-    entryNotificationsEnabled: readBoolean(
-      req.body?.entry_notifications_enabled,
-      readBoolean(req.body?.entryNotificationsEnabled, true),
-    ),
-    password: readString(req.body?.password) || readString(req.body?.room_password) || readString(req.body?.roomPassword),
-    theme: readRecord(req.body?.theme) ?? {},
-    announcement: readAnnouncement(req.body?.announcement, externalUserId || "system"),
-    superAdmins: readStringArray(req.body?.super_admins ?? req.body?.superAdmins),
-    admins: readStringArray(req.body?.admins),
-    createdBy: externalUserId,
-    metadata: readRecord(req.body?.metadata) ?? {},
-  });
-
-  if ((isOneToOneVoiceMode(roomType) || isOneToOneVideoMode(roomType)) && (room.maxParticipants > 2 || room.maxMicCount > 2)) {
-    room = ensureRoom(clientApp.id, roomId, {
-      roomType: normalizeRtcMode(roomType),
-      maxParticipants: 2,
-      maxMicCount: 2,
-    });
-  }
-
-  res.status(201).json({
-    room: serializeRoom(room),
-    room_id: Number.isFinite(Number(room.id)) ? Number(room.id) : room.id,
-  });
-});
-
-app.get("/client/rooms/:roomId", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const roomId = readString(req.params.roomId);
-  const room = rooms.get(scopedKey(clientApp.id, roomId));
-
-  if (!room) {
-    res.status(404).json({ error: "Room not found" });
-    return;
-  }
-
-  res.json({
-    room: serializeRoom(room),
-    state: getRoomState(clientApp.id, room.id),
-  });
-});
-
-app.post("/client/rtc/token", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const clientSecret = (req as ClientAuthedRequest).clientApiKey;
-  const requestedAppId =
-    readString(req.body?.app_id) ||
-    readString(req.body?.appId) ||
-    readString(req.header("x-rtc-app-id"));
-  const requestedAppKey =
-    readString(req.body?.app_key) ||
-    readString(req.body?.appKey) ||
-    readString(req.header("x-rtc-app-key"));
-  const appName = readString(req.body?.app_name) || readString(req.body?.appName);
-  const externalUserId = readString(req.body?.external_user_id) || readString(req.body?.externalUserId) || appName;
-  const roomId = readString(req.body?.room_id) || readString(req.body?.roomId);
-
-  if (requestedAppId && requestedAppId !== clientApp.id) {
-    res.status(403).json({ error: "app_id does not match the authenticated RTC project" });
-    return;
-  }
-
-  if (requestedAppKey && requestedAppKey !== clientApp.appKey) {
-    res.status(403).json({ error: "app_key does not match the authenticated RTC project" });
-    return;
-  }
-
-  if (!externalUserId) {
-    res.status(400).json({ error: "app_name or external_user_id is required" });
-    return;
-  }
-
-  ensureExternalUser(clientApp.id, externalUserId);
-
-  const role = readString(req.body?.role) || "publisher";
-  const rtcMode = readString(req.body?.rtc_mode) || readString(req.body?.rtcMode) || "video";
-  const permissions = readPermissions(req.body?.permissions, defaultPermissionsForRtcMode(rtcMode));
-
-  if (roomId) {
-    ensureRoomForRtcMode(clientApp.id, roomId, rtcMode);
-  }
-
-  res.json(issueToken({
-    appId: clientApp.id,
-    appSecretId: clientSecret?.id,
-    signingSecret: clientSecret?.secret,
-    ...(roomId ? { roomId } : {}),
-    userId: externalUserId,
-    externalUserId,
-    role,
-    rtcMode,
-    permissions,
-  }));
-});
-
-app.post("/client/rtc/session/start", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const clientSecret = (req as ClientAuthedRequest).clientApiKey;
-  const externalUserId = readString(req.body?.external_user_id) || readString(req.body?.externalUserId);
-  const roomId = readString(req.body?.room_id) || readString(req.body?.roomId);
-
-  if (!externalUserId) {
-    res.status(400).json({ error: "external_user_id is required" });
-    return;
-  }
-
-  if (!roomId) {
-    res.status(400).json({ error: "room_id is required" });
-    return;
-  }
-
-  const role = readString(req.body?.role) || "publisher";
-  const rtcMode = readString(req.body?.rtc_mode) || readString(req.body?.rtcMode) || "voice";
-  ensureExternalUser(clientApp.id, externalUserId);
-  ensureRoomForRtcMode(clientApp.id, roomId, rtcMode);
-  const micEnabled = readBoolean(req.body?.mic_enabled, readBoolean(req.body?.micEnabled, true));
-  const cameraEnabled = readBoolean(
-    req.body?.camera_enabled,
-    readBoolean(req.body?.cameraEnabled, !isAudioOnlyRtcMode(rtcMode)),
-  );
-  const noiseCancellationEnabled = readBoolean(
-    req.body?.noise_cancellation_enabled,
-    readBoolean(req.body?.noiseCancellationEnabled, true),
-  );
-  const permissions = readPermissions(req.body?.permissions, defaultPermissionsForRtcMode(rtcMode, cameraEnabled));
-
-  const session = startSession({
-    appId: clientApp.id,
-    roomId,
-    userId: externalUserId,
-    externalUserId,
-    role,
-    rtcMode,
-    micEnabled,
-    cameraEnabled,
-    speakerEnabled: true,
-    noiseCancellationEnabled,
-    permissions,
-  });
-
-  res.status(201).json({
-    session,
-    ...issueToken({
-      appId: clientApp.id,
-      appSecretId: clientSecret?.id,
-      signingSecret: clientSecret?.secret,
-      roomId,
-      userId: externalUserId,
-      externalUserId,
-      role,
-      rtcMode,
-      permissions,
-    }),
-  });
-});
-
-app.post("/client/rtc/session/end", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const externalUserId = readString(req.body?.external_user_id) || readString(req.body?.externalUserId);
-  const roomId = readString(req.body?.room_id) || readString(req.body?.roomId);
-
-  if (!externalUserId || !roomId) {
-    res.status(400).json({ error: "external_user_id and room_id are required" });
-    return;
-  }
-
-  const session = endSession(clientApp.id, roomId, externalUserId);
-  res.json({ ended: Boolean(session), session });
-});
-
-app.get("/client/billing/usage", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const generatedAt = new Date().toISOString();
-
-  res.json({
-    generatedAt,
-    generated_at: generatedAt,
-    billing: getCompanyBillingSummary(clientApp.id, {
-      generatedAt,
-      includeSessions: true,
-    }),
-  });
-});
-
-/**
- * Admin/dashboard helper:
- * List generated tokens that backend currently saved.
- */
-app.get("/client/rtc/tokens", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-
-  cleanupExpiredTokens();
-
-  res.json({
-    tokens: Array.from(issuedRtcTokens.values())
-      .filter((token) => token.appId === clientApp.id)
-      .map(serializeStoredToken),
-  });
-});
-
-/**
- * Admin/dashboard/helper:
- * Verify whether a client token is the exact saved backend token.
- */
-app.post("/client/rtc/token/verify", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const token = readString(req.body?.token) || getBearerToken(req.header("authorization"));
-
-  if (!token) {
-    res.status(400).json({
-      valid: false,
-      error: "token is required",
-    });
-    return;
-  }
-
-  try {
-    const decoded = verifyRtcToken(token);
-    const storedToken = issuedRtcTokens.get(token)!;
-
-    if (storedToken.appId !== clientApp.id) {
-      res.status(403).json({
-        valid: false,
-        error: "RTC token belongs to another client app",
-      });
-      return;
-    }
-
-    res.json({
-      valid: true,
-      token: serializeStoredToken(storedToken),
-      decoded,
-    });
-  } catch (error) {
-    res.status(401).json({
-      valid: false,
-      error: error instanceof Error ? error.message : "Invalid token",
-    });
-  }
-});
-
-/**
- * Admin/dashboard/helper:
- * Revoke generated token so SDK/client can no longer connect.
- */
-app.post("/client/rtc/token/revoke", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-  const token = readString(req.body?.token);
-
-  if (!token) {
-    res.status(400).json({ revoked: false, error: "token is required" });
-    return;
-  }
-
-  const storedToken = issuedRtcTokens.get(token);
-
-  if (!storedToken || storedToken.appId !== clientApp.id) {
-    res.status(404).json({ revoked: false, error: "Token was not found in backend" });
-    return;
-  }
-
-  storedToken.revokedAt = new Date().toISOString();
-
-  res.json({
-    revoked: true,
-    token: serializeStoredToken(storedToken),
-  });
-});
-
-app.get("/client/security/incidents", requireClientAuth, (req, res) => {
-  const clientApp = getClientApp(req);
-
-  res.json({
-    incidents: securityIncidents
-      .filter((incident) => incident.appId === clientApp.id)
-      .slice(-200)
-      .reverse(),
-  });
+registerHttpRoutes(app, {
+  apiKeysBySecret,
+  billingPackages,
+  clientApps,
+  cleanupExpiredTokens,
+  createApiKey,
+  createClientApp,
+  createManualMinuteAdjustment,
+  createUniqueAppId,
+  createUniqueCompanyId,
+  dashboardAdminUsers,
+  dashboardDevelopers,
+  dashboardRecords,
+  defaultEnabledFeatures,
+  defaultPermissionsForRtcMode,
+  defaultSecuritySettings,
+  defaultUsageLimits,
+  deleteBillingPackage,
+  deleteClientApp,
+  endSession,
+  ensureExternalUser,
+  ensureRoom,
+  ensureRoomForRtcMode,
+  findApiKeyById,
+  getBearerToken,
+  getBillingPackage,
+  getClientApp,
+  getClientAppCompanyId,
+  getCompanyApps,
+  getCompanyBillingSummary,
+  getDefaultRoomCapacityForMode,
+  getExistingCompanyBillingPackageId,
+  getKnownCompanyIds,
+  getParticipants,
+  getPrimaryAppSecret,
+  getPublicBaseUrl,
+  getRoomState,
+  getSessionBillableMinutes,
+  getSessionDurationSeconds,
+  isAudioOnlyRtcMode,
+  isClientAppActive,
+  isOneToOneVideoMode,
+  isOneToOneVoiceMode,
+  isStoredTokenActive,
+  issueToken,
+  issuedRtcTokens,
+  inferPlatforms,
+  nextRoomId,
+  normalizeBillingPackageId,
+  normalizeRtcMode,
+  readAnnouncement,
+  readBillingPackageRequest,
+  readDashboardAdminUserRequest,
+  readDashboardDeveloperRequest,
+  readDashboardRecordRequest,
+  readVoiceEffectState,
+  requireAdminAuth,
+  requireClientAuth,
+  roomParticipants,
+  rooms,
+  savePersistentPlatformStore,
+  scopedKey,
+  securityIncidents,
+  serializeApiKey,
+  serializeBillingPackage,
+  serializeClientApp,
+  serializeDashboardAdminUser,
+  serializeDashboardDeveloper,
+  serializeDashboardRecord,
+  serializeManualMinuteAdjustment,
+  serializeRoom,
+  serializeStoredToken,
+  sessions,
+  slugify,
+  startSession,
+  updateCompanyBillingPackage,
+  updateCompanyServiceStatus,
+  upsertBillingPackage,
+  users,
+  verifyRtcToken,
 });
 
 const server = http.createServer(app);
@@ -1121,776 +378,83 @@ const io = new Server(server, {
   cors: {
     origin: "*",
   },
+  allowEIO3: true,
 });
 
-io.use((socket, next) => {
-  const token = getTokenFromHandshake(socket.handshake.auth, socket.handshake.headers.authorization);
-
-  if (!token) {
-    next(new Error("RTC token is required"));
-    return;
-  }
-
-  try {
-    const decoded = verifyRtcToken(token);
-
-    socket.data.accessToken = token;
-    socket.data.appId = decoded.appId;
-    socket.data.appKey = decoded.appKey;
-    socket.data.userId = decoded.userId;
-    socket.data.externalUserId = decoded.externalUserId;
-    socket.data.tokenRoomId = decoded.roomId;
-    socket.data.role = decoded.role;
-    socket.data.rtcMode = decoded.rtcMode;
-    socket.data.permissions = decoded.permissions;
-    next();
-  } catch (error) {
-    next(new Error(error instanceof Error ? error.message : "Invalid or expired RTC token"));
-  }
-});
-
-io.on("connection", (socket) => {
-  console.log("User connected:", socket.id, socket.data.appId, socket.data.userId);
-
-  socket.on("room:join", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = readString(payload.roomId);
-
-    if (!roomId) {
-      socket.emit("room:error", { message: "Room id is required" });
-      return;
-    }
-
-    if (!hasPermission(socket, "join")) {
-      socket.emit("room:error", { message: "Token does not allow joining rooms" });
-      return;
-    }
-
-    const tokenRoomId = socket.data.tokenRoomId as string | undefined;
-
-    if (tokenRoomId && tokenRoomId !== roomId) {
-      socket.emit("room:error", { message: "Token is not valid for this room" });
-      return;
-    }
-
-    const room = ensureRoom(appId, roomId);
-    const previousRoomId = socket.data.roomId as string | undefined;
-    const externalUserId = readString(socket.data.externalUserId);
-    const syncedUser = externalUserId ? users.get(scopedKey(appId, externalUserId)) : undefined;
-
-    if (syncedUser && syncedUser.status !== "active") {
-      const incident = recordSecurityIncident({
-        appId,
-        roomId,
-        reporterSocketId: socket.id,
-        reporterUserId: externalUserId,
-        category: "user_status",
-        severity: "high",
-        message: `Blocked inactive user status: ${syncedUser.status}`,
-        blocked: true,
-        metadata: { status: syncedUser.status },
-      });
-
-      socket.emit("security:incident", incident);
-      socket.emit("room:error", { message: "User is not allowed to join this room" });
-      return;
-    }
-
-    const userKey = externalUserId || readString(socket.data.userId);
-    const activeKick = findActiveRoomHistoryRecord(roomKickHistory, appId, roomId, userKey);
-
-    if (activeKick) {
-      socket.emit("room:error", {
-        message: activeKick.permanent ? "User is permanently kicked from this room" : "User is temporarily kicked from this room",
-        kick: serializeRoomHistoryRecord(activeKick),
-      });
-      return;
-    }
-
-    if (!room.joinEnabled && !canManageRoomByIdentity(room, userKey, socket.data.role as string | undefined)) {
-      socket.emit("room:error", { message: "Room join is disabled" });
-      return;
-    }
-
-    const password = readString(payload.password ?? payload.roomPassword ?? payload.room_password);
-
-    if (room.password && room.password !== password && !canManageRoomByIdentity(room, userKey, socket.data.role as string | undefined)) {
-      socket.emit("room:error", { message: "Room password is required" });
-      return;
-    }
-
-    if (previousRoomId && previousRoomId !== roomId) {
-      leaveCurrentRoom(socket, "joined-another-room");
-    }
-
-    const participants = getParticipants(appId, roomId);
-
-    if (!participants.has(socket.id) && participants.size >= room.maxParticipants) {
-      socket.emit("room:full", {
-        roomId,
-        maxParticipants: room.maxParticipants,
-        message: "Room is full",
-      });
-      return;
-    }
-
-    const rtcMode = readString(payload.rtcMode ?? payload.rtc_mode)
-      || (socket.data.rtcMode as string | undefined)
-      || room.roomType;
-    const micEnabled = readBoolean(payload.micEnabled, true);
-    const cameraEnabled = readBoolean(payload.cameraEnabled, !isAudioOnlyRtcMode(rtcMode));
-    const noiseCancellationEnabled = readBoolean(payload.noiseCancellationEnabled, true);
-    const screenShareEnabled = readBoolean(payload.screenShareEnabled, false);
-    const videoEffects = readVideoEffectState(payload.videoEffects ?? payload.video_effects);
-
-    if (micEnabled && !hasPermission(socket, "publish_audio")) {
-      socket.emit("room:error", { message: "Token does not allow audio publishing" });
-      return;
-    }
-
-    if (cameraEnabled && !hasPermission(socket, "publish_video")) {
-      socket.emit("room:error", { message: "Token does not allow video publishing" });
-      return;
-    }
-
-    if (cameraEnabled && isAudioOnlyRtcMode(rtcMode)) {
-      socket.emit("room:error", { message: "Audio rooms do not allow camera publishing" });
-      return;
-    }
-
-    if (screenShareEnabled && !hasPermission(socket, "screen_share")) {
-      socket.emit("room:error", { message: "Token does not allow screen sharing" });
-      return;
-    }
-
-    const existingParticipant = participants.get(socket.id);
-    const activeMicCount = Array.from(participants.values()).filter(
-      (participant) => participant.socketId !== socket.id && participant.micEnabled,
-    ).length;
-
-    if (micEnabled && !existingParticipant?.micEnabled && activeMicCount >= room.maxMicCount) {
-      socket.emit("room:error", {
-        roomId,
-        maxMicCount: room.maxMicCount,
-        message: "Room microphone seats are full",
-      });
-      return;
-    }
-
-    const participant: ParticipantState = {
-      socketId: socket.id,
-      appId,
-      roomId,
-      userId: socket.data.userId as string,
-      externalUserId: socket.data.externalUserId as string | undefined,
-      role: (socket.data.role as string | undefined) ?? "publisher",
-      rtcMode,
-      micEnabled,
-      cameraEnabled,
-      speakerEnabled: readBoolean(payload.speakerEnabled, true),
-      noiseCancellationEnabled,
-      screenShareEnabled,
-      videoEffects,
-      permissions: readPermissions(socket.data.permissions, ["join", "signal"]),
-      joinedAt: new Date().toISOString(),
-      lastSeenAt: new Date().toISOString(),
-    };
-
-    participants.set(socket.id, participant);
-    socket.join(roomChannel(appId, roomId));
-    socket.data.roomId = roomId;
-
-    startSession({
-      appId,
-      roomId,
-      userId: participant.userId,
-      externalUserId: participant.externalUserId,
-      role: participant.role,
-      rtcMode: participant.rtcMode,
-      micEnabled: participant.micEnabled,
-      cameraEnabled: participant.cameraEnabled,
-      speakerEnabled: participant.speakerEnabled,
-      noiseCancellationEnabled: participant.noiseCancellationEnabled,
-      permissions: participant.permissions,
-    });
-
-    socket.emit("room:joined", {
-      room: serializeRoom(room),
-      participant: serializeParticipant(participant),
-      state: getRoomState(appId, roomId),
-      youtubeState: getYoutubeRoomState(appId, roomId),
-      youtube_state: getYoutubeRoomState(appId, roomId),
-      livePkState: getLivePkState(appId, roomId),
-      live_pk_state: getLivePkState(appId, roomId),
-    });
-
-    socket.emit(
-      "existing-users",
-      Array.from(participants.keys()).filter((socketId) => socketId !== socket.id),
-    );
-
-    const youtubeState = getYoutubeRoomState(appId, roomId);
-
-    if (youtubeState) {
-      socket.emit("youtube:state", youtubeState);
-    }
-
-    const livePkState = getLivePkState(appId, roomId);
-
-    if (livePkState) {
-      socket.emit("live:pk:state", livePkState);
-    }
-
-    socket.emit("message:history", {
-      messages: getRoomMessages(appId, roomId).slice(-50).map(serializeChatMessage),
-    });
-
-    socket.emit("gift:history", {
-      gifts: getRoomGifts(appId, roomId).slice(-50).map(serializeGift),
-    });
-
-    socket.to(roomChannel(appId, roomId)).emit("user-joined", socket.id);
-    socket.to(roomChannel(appId, roomId)).emit("participant:joined", serializeParticipant(participant));
-    if (room.entryNotificationsEnabled) {
-      socket.to(roomChannel(appId, roomId)).emit("room:entry", {
-        participant: serializeParticipant(participant),
-        message: `${participant.externalUserId ?? participant.userId} joined the room`,
-        createdAt: new Date().toISOString(),
-      });
-    }
-    io.to(roomChannel(appId, roomId)).emit("room:state", getRoomState(appId, roomId));
-  });
-
-  socket.on("room:leave", () => {
-    leaveCurrentRoom(socket, "left", true);
-  });
-
-  socket.on("media:state", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-
-    if (!roomId) {
-      socket.emit("room:error", { message: "Join a room before updating media state" });
-      return;
-    }
-
-    const participants = getParticipants(appId, roomId);
-    const participant = participants.get(socket.id);
-
-    if (!participant) {
-      return;
-    }
-
-    const room = ensureRoom(appId, roomId);
-    const nextMicEnabled = readBoolean(payload.micEnabled, participant.micEnabled);
-    const nextCameraEnabled = readBoolean(payload.cameraEnabled, participant.cameraEnabled);
-
-    if (nextMicEnabled && !participant.permissions.includes("publish_audio") && !participant.permissions.includes("moderate")) {
-      socket.emit("room:error", { message: "Token does not allow audio publishing" });
-      return;
-    }
-
-    if (nextCameraEnabled && !participant.permissions.includes("publish_video") && !participant.permissions.includes("moderate")) {
-      socket.emit("room:error", { message: "Token does not allow video publishing" });
-      return;
-    }
-
-    if (nextCameraEnabled && isAudioOnlyRtcMode(participant.rtcMode)) {
-      socket.emit("room:error", { message: "Audio rooms do not allow camera publishing" });
-      return;
-    }
-
-    const activeMicCount = Array.from(participants.values()).filter(
-      (otherParticipant) => otherParticipant.socketId !== socket.id && otherParticipant.micEnabled,
-    ).length;
-
-    if (nextMicEnabled && !participant.micEnabled && activeMicCount >= room.maxMicCount) {
-      socket.emit("room:error", {
-        roomId,
-        maxMicCount: room.maxMicCount,
-        message: "Room microphone seats are full",
-      });
-      return;
-    }
-
-    participant.micEnabled = nextMicEnabled;
-    participant.cameraEnabled = nextCameraEnabled;
-    participant.speakerEnabled = readBoolean(payload.speakerEnabled, participant.speakerEnabled);
-    participant.noiseCancellationEnabled = readBoolean(
-      payload.noiseCancellationEnabled,
-      participant.noiseCancellationEnabled,
-    );
-    const nextScreenShareEnabled = readBoolean(payload.screenShareEnabled, participant.screenShareEnabled);
-
-    if (nextScreenShareEnabled && !participant.permissions.includes("screen_share") && !participant.permissions.includes("moderate")) {
-      socket.emit("room:error", { message: "Token does not allow screen sharing" });
-      return;
-    }
-
-    participant.screenShareEnabled = nextScreenShareEnabled;
-
-    if (payload.videoEffects || payload.video_effects) {
-      participant.videoEffects = readVideoEffectState(payload.videoEffects ?? payload.video_effects, participant.videoEffects);
-      io.to(roomChannel(appId, roomId)).emit("video:effects", {
-        participant: serializeParticipant(participant),
-        effects: participant.videoEffects,
-      });
-    }
-    participant.lastSeenAt = new Date().toISOString();
-
-    const sessionId = activeSessionByUserRoom.get(
-      sessionKey(appId, roomId, participant.externalUserId ?? participant.userId),
-    );
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-
-    if (session && !session.endedAt) {
-      session.micEnabled = participant.micEnabled;
-      session.cameraEnabled = participant.cameraEnabled;
-      session.speakerEnabled = participant.speakerEnabled;
-      session.noiseCancellationEnabled = participant.noiseCancellationEnabled;
-    }
-
-    io.to(roomChannel(appId, roomId)).emit("participant:updated", serializeParticipant(participant));
-    io.to(roomChannel(appId, roomId)).emit("screen:state", {
-      participant: serializeParticipant(participant),
-      screenShareEnabled: participant.screenShareEnabled,
-      screen_share_enabled: participant.screenShareEnabled,
-    });
-    io.to(roomChannel(appId, roomId)).emit("room:state", getRoomState(appId, roomId));
-  });
-
-  socket.on("screen:state", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-
-    if (!roomId) {
-      socket.emit("room:error", { message: "Join a room before updating screen share state" });
-      return;
-    }
-
-    const participant = getParticipants(appId, roomId).get(socket.id);
-
-    if (!participant) {
-      return;
-    }
-
-    const enabled = readBoolean(payload.enabled ?? payload.screenShareEnabled ?? payload.screen_share_enabled, false);
-
-    if (enabled && !participant.permissions.includes("screen_share") && !participant.permissions.includes("moderate")) {
-      socket.emit("room:error", { message: "Token does not allow screen sharing" });
-      return;
-    }
-
-    participant.screenShareEnabled = enabled;
-    participant.lastSeenAt = new Date().toISOString();
-
-    io.to(roomChannel(appId, roomId)).emit("screen:state", {
-      participant: serializeParticipant(participant),
-      screenShareEnabled: enabled,
-      screen_share_enabled: enabled,
-    });
-    io.to(roomChannel(appId, roomId)).emit("participant:updated", serializeParticipant(participant));
-    io.to(roomChannel(appId, roomId)).emit("room:state", getRoomState(appId, roomId));
-  });
-
-  socket.on("video:effects", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-
-    if (!roomId) {
-      socket.emit("room:error", { message: "Join a room before updating video effects" });
-      return;
-    }
-
-    const participant = getParticipants(appId, roomId).get(socket.id);
-
-    if (!participant) {
-      return;
-    }
-
-    participant.videoEffects = readVideoEffectState(payload, participant.videoEffects);
-    participant.lastSeenAt = new Date().toISOString();
-
-    io.to(roomChannel(appId, roomId)).emit("video:effects", {
-      participant: serializeParticipant(participant),
-      effects: participant.videoEffects,
-    });
-    io.to(roomChannel(appId, roomId)).emit("participant:updated", serializeParticipant(participant));
-  });
-
-  socket.on("live:pk:update", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-
-    if (!roomId) {
-      socket.emit("room:error", { message: "Join a room before updating live PK state" });
-      return;
-    }
-
-    const participant = getParticipants(appId, roomId).get(socket.id);
-
-    if (!participant) {
-      return;
-    }
-
-    if (!canControlLive(participant)) {
-      socket.emit("room:error", { message: "Token does not allow live PK control" });
-      return;
-    }
-
-    const previousState = livePkStates.get(scopedKey(appId, roomId));
-    const status = readLivePkStatus(payload.status) ?? previousState?.status ?? "idle";
-    const now = new Date().toISOString();
-    const state: LivePkState = {
-      appId,
-      roomId,
-      status,
-      hostUserId: readString(payload.hostUserId)
-        || readString(payload.host_user_id)
-        || previousState?.hostUserId
-        || participant.externalUserId
-        || participant.userId,
-      opponentUserId: readString(payload.opponentUserId)
-        || readString(payload.opponent_user_id)
-        || previousState?.opponentUserId,
-      hostScore: readNonNegativeNumber(payload.hostScore ?? payload.host_score, previousState?.hostScore ?? 0),
-      opponentScore: readNonNegativeNumber(payload.opponentScore ?? payload.opponent_score, previousState?.opponentScore ?? 0),
-      startedAt: status === "active" ? previousState?.startedAt ?? now : previousState?.startedAt,
-      endedAt: status === "ended" ? now : undefined,
-      updatedAt: now,
-      metadata: readRecord(payload.metadata) ?? previousState?.metadata ?? {},
-    };
-
-    livePkStates.set(scopedKey(appId, roomId), state);
-    io.to(roomChannel(appId, roomId)).emit("live:pk:state", serializeLivePkState(state));
-  });
-
-  socket.on("youtube:update", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-
-    if (!roomId) {
-      socket.emit("youtube:error", { message: "Join a room before updating YouTube playback" });
-      return;
-    }
-
-    const participants = getParticipants(appId, roomId);
-    const participant = participants.get(socket.id);
-
-    if (!participant) {
-      socket.emit("youtube:error", { message: "Participant is not in this room" });
-      return;
-    }
-
-    if (!canControlYoutube(participant)) {
-      socket.emit("youtube:error", { message: "Token does not allow YouTube room control" });
-      return;
-    }
-
-    const videoInput = readString(payload.videoId)
-      || readString(payload.video_id)
-      || readString(payload.videoUrl)
-      || readString(payload.video_url);
-    const previousState = getYoutubeRoomState(appId, roomId);
-    const videoId = parseYoutubeVideoId(videoInput) || previousState?.videoId || "";
-
-    if (!videoId) {
-      socket.emit("youtube:error", { message: "A valid YouTube video id or URL is required" });
-      return;
-    }
-
-    const playbackState = readYoutubePlaybackState(payload.playbackState ?? payload.playback_state)
-      ?? previousState?.playbackState
-      ?? "ready";
-    const positionSeconds = readNonNegativeNumber(
-      payload.positionSeconds ?? payload.position_seconds,
-      previousState?.positionSeconds ?? 0,
-    );
-    const videoUrl = readString(payload.videoUrl) || readString(payload.video_url) || previousState?.videoUrl;
-    const title = readString(payload.title) || previousState?.title;
-    const state: YoutubeRoomState = {
-      appId,
-      roomId,
-      videoId,
-      ...(videoUrl ? { videoUrl } : {}),
-      ...(title ? { title } : {}),
-      playbackState,
-      positionSeconds,
-      updatedAt: new Date().toISOString(),
-      updatedBy: participant.externalUserId ?? participant.userId,
-    };
-
-    youtubeRoomStates.set(scopedKey(appId, roomId), state);
-    io.to(roomChannel(appId, roomId)).emit("youtube:state", serializeYoutubeRoomState(state));
-  });
-
-  socket.on("security:check", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-    const text = readString(payload.text ?? payload.message ?? payload.content);
-    const category = readString(payload.category) || "text";
-    const result = evaluateSecurityContent(text, category);
-
-    if (!result.allowed) {
-      const incident = recordSecurityIncident({
-        appId,
-        roomId,
-        reporterSocketId: socket.id,
-        reporterUserId: readString(socket.data.externalUserId) || readString(socket.data.userId),
-        category,
-        severity: result.severity,
-        message: result.reason,
-        blocked: true,
-        metadata: {
-          signals: result.signals,
-        },
-      });
-
-      emitSecurityIncident(appId, roomId, incident);
-    }
-
-    const response = {
-      allowed: result.allowed,
-      severity: result.severity,
-      reason: result.reason,
-      signals: result.signals,
-    };
-
-    if (typeof callback === "function") {
-      callback(response);
-      return;
-    }
-
-    socket.emit("security:checked", response);
-  });
-
-  socket.on("security:report", (payload: Record<string, unknown> = {}) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const roomId = socket.data.roomId as string | undefined;
-    const category = readString(payload.category) || "manual_report";
-    const message = readString(payload.message) || "Security report";
-    const result = evaluateSecurityContent(message, category);
-    const incident = recordSecurityIncident({
-      appId,
-      roomId,
-      reporterSocketId: socket.id,
-      reporterUserId: readString(socket.data.externalUserId) || readString(socket.data.userId),
-      targetUserId: readString(payload.targetUserId) || readString(payload.target_user_id),
-      category,
-      severity: readSecuritySeverity(payload.severity) ?? result.severity,
-      message,
-      blocked: readBoolean(payload.blocked, !result.allowed),
-      metadata: readRecord(payload.metadata) ?? {
-        signals: result.signals,
-      },
-    });
-
-    if (roomId) {
-      emitSecurityIncident(appId, roomId, incident);
-    } else {
-      socket.emit("security:incident", incident);
-    }
-  });
-
-  socket.on("message:send", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    handleSendRoomMessage(socket, payload, undefined, callback);
-  });
-
-  socket.on("comment:send", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    handleSendRoomMessage(socket, payload, "comment", callback);
-  });
-
-  socket.on("message:list", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const result = withJoinedParticipant(socket, "message:error", (context) => {
-      const limit = readBoundedNumber(payload.limit, 50, 1, 200);
-      return { messages: getRoomMessages(context.appId, context.roomId).slice(-limit).map(serializeChatMessage) };
-    });
-
-    if (callback) {
-      callback(result);
-    } else {
-      socket.emit("message:history", result);
-    }
-  });
-
-  socket.on("message:unsend", (payload: Record<string, unknown> = {}) => {
-    updateMessageStatus(socket, payload, "unsent");
-  });
-
-  socket.on("message:delete", (payload: Record<string, unknown> = {}) => {
-    updateMessageStatus(socket, payload, "deleted");
-  });
-
-  socket.on("gift:send", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const result = withJoinedParticipant(socket, "gift:error", ({ appId, roomId, participant }) => {
-      const assetUrl = readString(payload.assetUrl ?? payload.asset_url ?? payload.url);
-      const assetType = normalizeGiftAssetType(payload.assetType ?? payload.asset_type ?? assetUrl);
-
-      if (!assetUrl || !assetType) {
-        return { error: "Gift asset must be svga, svg, png, jpg, jpeg, webp, gif, json, or lottie" };
-      }
-
-      const gift: GiftRecord = {
-        id: randomUUID(),
-        appId,
-        roomId,
-        senderSocketId: socket.id,
-        senderUserId: participant.userId,
-        senderExternalUserId: participant.externalUserId,
-        giftId: readString(payload.giftId ?? payload.gift_id) || randomUUID(),
-        name: readString(payload.name) || "Gift",
-        assetUrl,
-        assetType,
-        quantity: readBoundedNumber(payload.quantity, 1, 1, 999),
-        receiverUserId: readString(payload.receiverUserId ?? payload.receiver_user_id),
-        metadata: readRecord(payload.metadata) ?? {},
-        createdAt: new Date().toISOString(),
-      };
-
-      getRoomGifts(appId, roomId).push(gift);
-      trimRecords(getRoomGifts(appId, roomId), 500);
-      io.to(roomChannel(appId, roomId)).emit("gift:received", serializeGift(gift));
-      return { gift: serializeGift(gift) };
-    });
-
-    callback?.(result);
-  });
-
-  socket.on("room:profile:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomProfile(socket, payload);
-  });
-
-  socket.on("room:settings:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomSettings(socket, payload);
-  });
-
-  socket.on("room:theme:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomTheme(socket, payload);
-  });
-
-  socket.on("room:announcement:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomAnnouncement(socket, payload);
-  });
-
-  socket.on("room:admins:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomAdmins(socket, payload);
-  });
-
-  socket.on("room:kick", (payload: Record<string, unknown> = {}) => {
-    kickRoomUser(socket, payload);
-  });
-
-  socket.on("room:kick:history:list", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const result = withJoinedParticipant(socket, "room:error", ({ appId, roomId, participant }) => {
-      if (!canManageRoom(participant, ensureRoom(appId, roomId))) {
-        return { error: "Only room admins can read kick history" };
-      }
-
-      return {
-        history: getRoomHistory(roomKickHistory, appId, roomId).map(serializeRoomHistoryRecord),
-      };
-    });
-
-    if (callback) {
-      callback(result);
-    } else {
-      socket.emit("room:kick:history", result);
-    }
-  });
-
-  socket.on("room:kick:history:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomHistoryRecord(socket, payload, roomKickHistory, "room:kick:history");
-  });
-
-  socket.on("room:comments:clean", (payload: Record<string, unknown> = {}) => {
-    cleanRoomComments(socket, payload);
-  });
-
-  socket.on("comment:clean", (payload: Record<string, unknown> = {}) => {
-    cleanRoomComments(socket, payload);
-  });
-
-  socket.on("participant:mic:mute", (payload: Record<string, unknown> = {}) => {
-    muteParticipantMic(socket, payload);
-  });
-
-  socket.on("chat:ban", (payload: Record<string, unknown> = {}) => {
-    setChatBan(socket, payload);
-  });
-
-  socket.on("chat:ban:history:list", (payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const result = withJoinedParticipant(socket, "chat:error", ({ appId, roomId, participant }) => {
-      if (!canManageRoom(participant, ensureRoom(appId, roomId))) {
-        return { error: "Only room admins can read chat ban history" };
-      }
-
-      return {
-        history: getRoomHistory(roomChatBanHistory, appId, roomId).map(serializeRoomHistoryRecord),
-      };
-    });
-
-    if (callback) {
-      callback(result);
-    } else {
-      socket.emit("chat:ban:history", result);
-    }
-  });
-
-  socket.on("chat:ban:history:update", (payload: Record<string, unknown> = {}) => {
-    updateRoomHistoryRecord(socket, payload, roomChatBanHistory, "chat:ban:history");
-  });
-
-  socket.on("room:like", (_payload: Record<string, unknown> = {}) => {
-    likeRoom(socket);
-  });
-
-  socket.on("room:share", (payload: Record<string, unknown> = {}) => {
-    shareRoom(socket, payload);
-  });
-
-  socket.on("user:block", (payload: Record<string, unknown> = {}) => {
-    setUserBlock(socket, payload, true);
-  });
-
-  socket.on("user:unblock", (payload: Record<string, unknown> = {}) => {
-    setUserBlock(socket, payload, false);
-  });
-
-  socket.on("user:block:list", (_payload: Record<string, unknown> = {}, callback?: (result: unknown) => void) => {
-    const appId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const blockerUserId = getSocketUserKey(socket);
-    const blocks = getUserBlockHistory(appId, blockerUserId).map(serializeUserBlockRecord);
-    const result = { blocks };
-    if (callback) {
-      callback(result);
-    } else {
-      socket.emit("user:block:history", result);
-    }
-  });
-
-  socket.on("signal", ({ to, data }: { to?: string; data?: unknown } = {}) => {
-    if (typeof to !== "string" || !data || !hasPermission(socket, "signal")) {
-      return;
-    }
-
-    const fromAppId = readString(socket.data.appId) || DEFAULT_CLIENT_APP_ID;
-    const fromRoomId = socket.data.roomId as string | undefined;
-    const targetRoom = findParticipantRoom(to);
-
-    if (!fromRoomId || targetRoom?.appId !== fromAppId || targetRoom.roomId !== fromRoomId) {
-      socket.emit("signal:error", { message: "Target peer is not in the same room" });
-      return;
-    }
-
-    io.to(to).emit("signal", {
-      from: socket.id,
-      data,
-    });
-  });
-
-  socket.on("disconnect", (reason) => {
-    leaveCurrentRoom(socket, reason);
-  });
+registerSocketHandlers(io, {
+  activeSessionByUserRoom,
+  canControlLive,
+  canControlYoutube,
+  canManageRoom,
+  canManageRoomByIdentity,
+  cleanRoomComments,
+  emitSecurityIncident,
+  endSession,
+  ensureRoom,
+  ensureRoomForRtcMode,
+  evaluateSecurityContent,
+  findActiveRoomHistoryRecord,
+  findParticipantRoom,
+  getLivePkState,
+  getParticipants,
+  getRoomGifts,
+  getRoomHistory,
+  getRoomMessages,
+  getRoomState,
+  getSocketUserKey,
+  getTokenFromHandshake,
+  getUserBlockHistory,
+  getYoutubeRoomState,
+  handleSendRoomMessage,
+  hasPermission,
+  isAudioOnlyRtcMode,
+  kickRoomUser,
+  leaveCurrentRoom,
+  likeRoom,
+  livePkStates,
+  muteParticipantMic,
+  normalizeGiftAssetType,
+  parseYoutubeVideoId,
+  readBoundedNumber,
+  readClampedNumber,
+  readLivePkStatus,
+  readNonNegativeNumber,
+  readSecuritySeverity,
+  readVideoEffectState,
+  readVoiceEffectState,
+  readYoutubePlaybackState,
+  recordSecurityIncident,
+  roomChannel,
+  roomChatBanHistory,
+  roomKickHistory,
+  scopedKey,
+  securityIncidents,
+  serializeChatMessage,
+  serializeGift,
+  serializeLivePkState,
+  serializeParticipant,
+  serializeRoom,
+  serializeRoomHistoryRecord,
+  serializeUserBlockRecord,
+  serializeYoutubeRoomState,
+  sessionKey,
+  sessions,
+  setChatBan,
+  setUserBlock,
+  shareRoom,
+  startSession,
+  trimRecords,
+  updateMessageStatus,
+  updateRoomAdmins,
+  updateRoomAnnouncement,
+  updateRoomHistoryRecord,
+  updateRoomProfile,
+  updateRoomSettings,
+  updateRoomTheme,
+  users,
+  verifyRtcToken,
+  withJoinedParticipant,
+  youtubeRoomStates,
 });
 
 server.listen(PORT, HOST, () => {
@@ -1898,17 +462,301 @@ server.listen(PORT, HOST, () => {
   console.log(`Open backend status at http://localhost:${PORT}`);
 });
 
-function findExistingPath(candidates: string[]) {
-  return candidates.find((candidate) => existsSync(path.join(candidate, "index.html"))) ?? "";
+function loadPersistentPlatformStore() {
+  if (!existsSync(RTC_PLATFORM_STORE_FILE)) {
+    return;
+  }
+
+  try {
+    const rawStore = readRecord(JSON.parse(readFileSync(RTC_PLATFORM_STORE_FILE, "utf8")));
+    const loadedAt = new Date().toISOString();
+
+    if (!rawStore) {
+      return;
+    }
+
+    const storedApps = Array.isArray(rawStore.clientApps) ? rawStore.clientApps : [];
+    const storedApiKeys = Array.isArray(rawStore.apiKeys) ? rawStore.apiKeys : [];
+    const storedSessions = Array.isArray(rawStore.sessions) ? rawStore.sessions : [];
+    const storedBillingPackages = Array.isArray(rawStore.billingPackages) ? rawStore.billingPackages : [];
+    const storedMinuteAdjustments = Array.isArray(rawStore.manualMinuteAdjustments)
+      ? rawStore.manualMinuteAdjustments
+      : [];
+    const storedDashboardDevelopers = Array.isArray(rawStore.dashboardDevelopers)
+      ? rawStore.dashboardDevelopers
+      : [];
+    const storedDashboardAdminUsers = Array.isArray(rawStore.dashboardAdminUsers)
+      ? rawStore.dashboardAdminUsers
+      : [];
+    const storedDashboardRecords = Array.isArray(rawStore.dashboardRecords)
+      ? rawStore.dashboardRecords
+      : [];
+    const storedDashboardAdminProfile = readRecord(rawStore.dashboardAdminProfile) as DashboardAdminProfile | null;
+
+    for (const rawApp of storedApps) {
+      const app = readRecord(rawApp) as ClientApp | null;
+
+      if (app?.id && app?.appKey) {
+        clientApps.set(app.id, app);
+      }
+    }
+
+    for (const rawApiKey of storedApiKeys) {
+      const apiKey = readRecord(rawApiKey) as StoredApiKey | null;
+
+      if (apiKey?.secret && apiKey?.appId) {
+        apiKeysBySecret.set(apiKey.secret, apiKey);
+      }
+    }
+
+    for (const rawSession of storedSessions) {
+      const session = readRecord(rawSession) as SessionRecord | null;
+
+      if (session?.id && session?.appId && session?.roomId && session?.userId) {
+        sessions.set(session.id, {
+          ...session,
+          endedAt: session.endedAt ?? loadedAt,
+        });
+      }
+    }
+
+    for (const rawAdjustment of storedMinuteAdjustments) {
+      const adjustment = readRecord(rawAdjustment) as ManualMinuteAdjustment | null;
+
+      if (adjustment?.id && adjustment?.companyId && adjustment.minutes > 0) {
+        manualMinuteAdjustments.push({
+          ...adjustment,
+          note: adjustment.note ?? "",
+          createdBy: adjustment.createdBy ?? "admin",
+        });
+      }
+    }
+
+    for (const rawBillingPackage of storedBillingPackages) {
+      const billingPackage = readBillingPackageRecord(rawBillingPackage);
+
+      if (billingPackage) {
+        upsertBillingPackage(billingPackage, { persist: false });
+      }
+    }
+
+    for (const rawDeveloper of storedDashboardDevelopers) {
+      const developer = readDashboardDeveloperRecord(rawDeveloper);
+
+      if (developer) {
+        dashboardDevelopers.set(developer.id, developer);
+      }
+    }
+
+    for (const rawAdminUser of storedDashboardAdminUsers) {
+      const adminUser = readDashboardAdminUserRecord(rawAdminUser);
+
+      if (adminUser) {
+        dashboardAdminUsers.set(adminUser.id, adminUser);
+      }
+    }
+
+    for (const rawDashboardRecord of storedDashboardRecords) {
+      const dashboardRecord = readDashboardRecord(rawDashboardRecord);
+
+      if (dashboardRecord) {
+        dashboardRecords.set(dashboardRecord.id, dashboardRecord);
+      }
+    }
+
+    if (isDashboardAdminProfile(storedDashboardAdminProfile)) {
+      dashboardAdminProfile = {
+        ...storedDashboardAdminProfile,
+        email: normalizeDashboardAdminEmail(storedDashboardAdminProfile.email),
+      };
+    }
+  } catch (error) {
+    console.warn(
+      `Unable to load RTC platform store at ${RTC_PLATFORM_STORE_FILE}:`,
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+function savePersistentPlatformStore() {
+  const store: PersistentPlatformStore = {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    clientApps: Array.from(clientApps.values()),
+    apiKeys: Array.from(apiKeysBySecret.values()),
+    sessions: Array.from(sessions.values()),
+    billingPackages,
+    manualMinuteAdjustments,
+    dashboardDevelopers: Array.from(dashboardDevelopers.values()),
+    dashboardAdminUsers: Array.from(dashboardAdminUsers.values()),
+    dashboardRecords: Array.from(dashboardRecords.values()),
+    ...(dashboardAdminProfile ? { dashboardAdminProfile } : {}),
+  };
+
+  try {
+    mkdirSync(path.dirname(RTC_PLATFORM_STORE_FILE), { recursive: true });
+    const temporaryStoreFile = `${RTC_PLATFORM_STORE_FILE}.tmp`;
+    writeFileSync(temporaryStoreFile, JSON.stringify(store, null, 2));
+    renameSync(temporaryStoreFile, RTC_PLATFORM_STORE_FILE);
+  } catch (error) {
+    console.warn(
+      `Unable to save RTC platform store at ${RTC_PLATFORM_STORE_FILE}:`,
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+function bootstrapDashboardAdminProfile() {
+  if (dashboardAdminProfile) {
+    return;
+  }
+
+  dashboardAdminProfile = createDashboardAdminProfile({
+    email: DEFAULT_DASHBOARD_ADMIN_EMAIL,
+    password: DEFAULT_DASHBOARD_ADMIN_PASSWORD,
+  });
+  savePersistentPlatformStore();
+}
+
+function getDashboardAdminProfile() {
+  if (!dashboardAdminProfile) {
+    bootstrapDashboardAdminProfile();
+  }
+
+  return dashboardAdminProfile!;
+}
+
+function createDashboardAdminProfile({ email, password }: { email: string; password: string }) {
+  const passwordSalt = createDashboardAdminPasswordSalt();
+
+  return {
+    email: normalizeDashboardAdminEmail(email) || "admin@gmail.com",
+    passwordSalt,
+    passwordHash: hashDashboardAdminPassword(password, passwordSalt),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function isDashboardAdminProfile(value: DashboardAdminProfile | null): value is DashboardAdminProfile {
+  return Boolean(
+    value?.email &&
+    value?.passwordSalt &&
+    value?.passwordHash &&
+    isValidDashboardAdminEmail(value.email),
+  );
+}
+
+function normalizeDashboardAdminEmail(value: unknown) {
+  return readString(value).toLowerCase();
+}
+
+function isValidDashboardAdminEmail(email: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidEmailAddress(email: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function verifyDashboardAdminCredentials(email: string, password: string) {
+  const profile = getDashboardAdminProfile();
+
+  if (normalizeDashboardAdminEmail(email) !== profile.email) {
+    return false;
+  }
+
+  return verifyDashboardAdminPassword(password, profile);
+}
+
+function verifyDashboardAdminPassword(password: string, profile: DashboardAdminProfile) {
+  return timingSafeStringEqual(
+    hashDashboardAdminPassword(password, profile.passwordSalt),
+    profile.passwordHash,
+  );
+}
+
+function hashDashboardAdminPassword(password: string, salt: string) {
+  return createHash("sha256").update(`${salt}:${password}`).digest("hex");
+}
+
+function createDashboardAdminPasswordSalt() {
+  return randomUUID().replace(/-/g, "");
+}
+
+function createDashboardAdminSession(email: string) {
+  cleanupDashboardAdminSessions();
+
+  const createdAtDate = new Date();
+  const session: DashboardAdminSession = {
+    token: `rtc_admin_session_${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`,
+    email,
+    createdAt: createdAtDate.toISOString(),
+    expiresAt: new Date(createdAtDate.getTime() + DASHBOARD_ADMIN_SESSION_TTL_MS).toISOString(),
+  };
+
+  dashboardAdminSessions.set(session.token, session);
+  return session;
+}
+
+function getDashboardAdminSession(token: string) {
+  const session = dashboardAdminSessions.get(token);
+
+  if (!session) {
+    return null;
+  }
+
+  if (Date.parse(session.expiresAt) <= Date.now()) {
+    dashboardAdminSessions.delete(token);
+    return null;
+  }
+
+  return session;
+}
+
+function cleanupDashboardAdminSessions() {
+  const now = Date.now();
+
+  for (const [token, session] of dashboardAdminSessions.entries()) {
+    if (Date.parse(session.expiresAt) <= now) {
+      dashboardAdminSessions.delete(token);
+    }
+  }
+}
+
+function serializeDashboardAdminProfile(profile: DashboardAdminProfile) {
+  return {
+    email: profile.email,
+    updatedAt: profile.updatedAt,
+    updated_at: profile.updatedAt,
+  };
+}
+
+function timingSafeStringEqual(left: string, right: string) {
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+
+  if (leftBuffer.length !== rightBuffer.length) {
+    return false;
+  }
+
+  return timingSafeEqual(leftBuffer, rightBuffer);
 }
 
 function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   const token = getBearerToken(req.header("authorization"));
 
-  if (!token || token !== RTC_ADMIN_KEY) {
+  if (!token) {
     res.status(401).json({
-      error: "Valid admin API key is required",
-      hint: "Set Authorization: Bearer <RTC_ADMIN_KEY>. The local dev default is rtc-admin-dev-key.",
+      error: "Valid admin session is required",
+      hint: "Sign in from the admin dashboard or set Authorization: Bearer <RTC_ADMIN_KEY> for server tools.",
+    });
+    return;
+  }
+
+  if (token !== RTC_ADMIN_KEY && !getDashboardAdminSession(token)) {
+    res.status(401).json({
+      error: "Valid admin session is required",
+      hint: "Sign in again from the admin dashboard.",
     });
     return;
   }
@@ -1937,6 +785,13 @@ function requireClientAuth(req: Request, res: Response, next: NextFunction) {
     return;
   }
 
+  if (!isClientAppActive(clientApp)) {
+    res.status(403).json({
+      error: "RTC project service is disabled",
+    });
+    return;
+  }
+
   apiKey.lastUsedAt = new Date().toISOString();
   (req as ClientAuthedRequest).clientApp = clientApp;
   (req as ClientAuthedRequest).clientApiKey = apiKey;
@@ -1956,6 +811,9 @@ function bootstrapDefaultClientApp() {
     id: DEFAULT_CLIENT_APP_ID,
     appKey: RTC_APP_KEY,
     name: "RTC Platform Client",
+    companyId: "rtc-platform",
+    companyName: "RTC Platform",
+    billingPackageId: DEFAULT_BILLING_PACKAGE_ID,
     environment: "development",
     region: "global",
     platforms: ["web", "android", "ios"],
@@ -1996,6 +854,13 @@ function bootstrapConfiguredClientApp() {
 
   if (existingApp) {
     existingApp.appKey = configuredAppKey;
+    existingApp.companyId =
+      slugify(readString(process.env.RTC_CLIENT_COMPANY_ID) || readString(process.env.RTC_CLIENT_COMPANY_NAME) || existingApp.companyId || configuredAppId);
+    existingApp.companyName =
+      readString(process.env.RTC_CLIENT_COMPANY_NAME) || existingApp.companyName || existingApp.name;
+    existingApp.billingPackageId =
+      normalizeBillingPackageId(readString(process.env.RTC_CLIENT_BILLING_PACKAGE_ID) || existingApp.billingPackageId) ||
+      DEFAULT_BILLING_PACKAGE_ID;
     existingApp.updatedAt = new Date().toISOString();
 
     if (!apiKeysBySecret.has(configuredAppSecret)) {
@@ -2006,6 +871,7 @@ function bootstrapConfiguredClientApp() {
       });
     }
 
+    savePersistentPlatformStore();
     return;
   }
 
@@ -2013,6 +879,11 @@ function bootstrapConfiguredClientApp() {
     id: configuredAppId,
     appKey: configuredAppKey,
     name: readString(process.env.RTC_CLIENT_APP_NAME) || configuredAppId,
+    companyId: slugify(readString(process.env.RTC_CLIENT_COMPANY_ID) || readString(process.env.RTC_CLIENT_COMPANY_NAME) || configuredAppId),
+    companyName: readString(process.env.RTC_CLIENT_COMPANY_NAME) || readString(process.env.RTC_CLIENT_APP_NAME) || configuredAppId,
+    billingPackageId:
+      normalizeBillingPackageId(readString(process.env.RTC_CLIENT_BILLING_PACKAGE_ID)) ||
+      DEFAULT_BILLING_PACKAGE_ID,
     environment: readString(process.env.RTC_CLIENT_APP_ENVIRONMENT) || "production",
     region: "global",
     platforms: ["android", "ios", "web"],
@@ -2032,6 +903,9 @@ function createClientApp({
   id,
   appKey,
   name,
+  companyId,
+  companyName,
+  billingPackageId = DEFAULT_BILLING_PACKAGE_ID,
   environment = "development",
   region = "global",
   platforms = ["android", "ios", "web"],
@@ -2048,6 +922,9 @@ function createClientApp({
 }: {
   id: string;
   name: string;
+  companyId?: string;
+  companyName?: string;
+  billingPackageId?: string;
   environment?: string;
   region?: string;
   platforms?: string[];
@@ -2064,10 +941,15 @@ function createClientApp({
   appKey?: string;
 }) {
   const now = new Date().toISOString();
+  const normalizedCompanyId = slugify(companyId || companyName || name) || id;
+  const normalizedBillingPackageId = normalizeBillingPackageId(billingPackageId) || DEFAULT_BILLING_PACKAGE_ID;
   const appRecord: ClientApp = {
     id,
     appKey: appKey || createRtcAppKey(),
     name,
+    companyId: normalizedCompanyId,
+    companyName: companyName || name,
+    billingPackageId: normalizedBillingPackageId,
     environment,
     region,
     platforms,
@@ -2092,6 +974,7 @@ function createClientApp({
     secret: apiKey,
   });
 
+  savePersistentPlatformStore();
   return { app: appRecord, apiKey: keyRecord };
 }
 
@@ -2118,6 +1001,7 @@ function createApiKey({
   }
 
   apiKeysBySecret.set(keyRecord.secret, keyRecord);
+  savePersistentPlatformStore();
   return keyRecord;
 }
 
@@ -2201,6 +1085,7 @@ function deleteClientApp(appId: string) {
     }
   }
 
+  savePersistentPlatformStore();
   return deleted;
 }
 
@@ -2243,6 +1128,10 @@ function inferPlatforms({ packageName, bundleId }: { packageName?: string; bundl
 
 function defaultEnabledFeatures(appType = "") {
   const normalized = normalizeRtcMode(appType || "voice_video_chat");
+
+  if (normalized === "youtube") {
+    return ["voice", "chat", "youtube", "noise_cancellation", "ai_moderation"];
+  }
 
   if (isAudioOnlyRtcMode(normalized)) {
     return ["voice", "chat", "noise_cancellation", "ai_moderation"];
@@ -2379,6 +1268,8 @@ function issueToken({
     expires_in: RTC_TOKEN_EXPIRES_IN,
     expiresAt,
     expires_at: expiresAt,
+    iceServers: RTC_ICE_SERVERS,
+    ice_servers: RTC_ICE_SERVERS,
     appId,
     app_id: appId,
     ...(appKey ? { appKey, app_key: appKey } : {}),
@@ -2428,6 +1319,12 @@ function verifyRtcToken(token: string) {
     throw new Error("RTC token App Secret was revoked");
   }
 
+  const clientApp = clientApps.get(storedToken.appId);
+
+  if (!clientApp || !isClientAppActive(clientApp)) {
+    throw new Error("RTC app service is disabled");
+  }
+
   const decoded = jwt.verify(token, appSecret.secret, {
     issuer: RTC_TOKEN_ISSUER,
   }) as RtcAccessToken;
@@ -2472,7 +1369,11 @@ function verifyRtcToken(token: string) {
   };
 }
 
-function getTokenFromHandshake(socketAuth: unknown, authorizationHeader: string | string[] | undefined) {
+function getTokenFromHandshake(
+  socketAuth: unknown,
+  authorizationHeader: string | string[] | undefined,
+  socketQuery?: Record<string, unknown>,
+) {
   if (
     socketAuth &&
     typeof socketAuth === "object" &&
@@ -2495,7 +1396,12 @@ function getTokenFromHandshake(socketAuth: unknown, authorizationHeader: string 
     ? authorizationHeader[0]
     : authorizationHeader;
 
-  return getBearerToken(authorization);
+  return (
+    getBearerToken(authorization) ||
+    readString(socketQuery?.token) ||
+    readString(socketQuery?.accessToken) ||
+    readString(socketQuery?.access_token)
+  );
 }
 
 function getBearerToken(authorization: string | undefined) {
@@ -2574,6 +1480,14 @@ function serializeClientApp(clientApp: ClientApp) {
     name: clientApp.name,
     projectName: clientApp.name,
     project_name: clientApp.name,
+    companyId: clientApp.companyId,
+    company_id: clientApp.companyId,
+    companyName: clientApp.companyName,
+    company_name: clientApp.companyName,
+    billingPackageId: clientApp.billingPackageId,
+    billing_package_id: clientApp.billingPackageId,
+    billingPackage: serializeBillingPackage(getBillingPackage(clientApp.billingPackageId)),
+    billing_package: serializeBillingPackage(getBillingPackage(clientApp.billingPackageId)),
     environment: clientApp.environment,
     region: clientApp.region,
     platforms: clientApp.platforms,
@@ -2638,6 +1552,488 @@ function serializeApiKey(apiKey: StoredApiKey, includeSecret = false) {
     revoked_at: apiKey.revokedAt,
     active: !apiKey.revokedAt,
   };
+}
+
+function serializeBillingPackage(billingPackage: BillingPackage) {
+  return {
+    id: billingPackage.id,
+    name: billingPackage.name,
+    description: billingPackage.description,
+    includedMinutes: billingPackage.includedMinutes,
+    included_minutes: billingPackage.includedMinutes,
+    ratePerMinute: billingPackage.ratePerMinute,
+    rate_per_minute: billingPackage.ratePerMinute,
+    currency: billingPackage.currency,
+    createdAt: billingPackage.createdAt,
+    created_at: billingPackage.createdAt,
+    updatedAt: billingPackage.updatedAt,
+    updated_at: billingPackage.updatedAt,
+    paymentGateway: false,
+    payment_gateway: false,
+  };
+}
+
+function serializeManualMinuteAdjustment(adjustment: ManualMinuteAdjustment) {
+  return {
+    id: adjustment.id,
+    companyId: adjustment.companyId,
+    company_id: adjustment.companyId,
+    companyName: adjustment.companyName,
+    company_name: adjustment.companyName,
+    minutes: adjustment.minutes,
+    note: adjustment.note,
+    createdAt: adjustment.createdAt,
+    created_at: adjustment.createdAt,
+    createdBy: adjustment.createdBy,
+    created_by: adjustment.createdBy,
+  };
+}
+
+function serializeDashboardDeveloper(developer: DashboardDeveloperRecord) {
+  return {
+    id: developer.id,
+    name: developer.name,
+    email: developer.email,
+    company: developer.company,
+    package: developer.packageName,
+    packageName: developer.packageName,
+    package_name: developer.packageName,
+    wallet: developer.wallet,
+    currency: developer.currency,
+    minuteLimit: developer.minuteLimit,
+    minute_limit: developer.minuteLimit,
+    status: developer.status,
+    phone: developer.phone,
+    country: developer.country,
+    timezone: developer.timezone,
+    projectPermission: developer.projectPermission,
+    project_permission: developer.projectPermission,
+    sdkDownload: developer.sdkDownload,
+    sdk_download: developer.sdkDownload,
+    billingAccess: developer.billingAccess,
+    billing_access: developer.billingAccess,
+    notes: developer.notes,
+    createdAt: developer.createdAt,
+    created_at: developer.createdAt,
+    updatedAt: developer.updatedAt,
+    updated_at: developer.updatedAt,
+  };
+}
+
+function serializeDashboardAdminUser(adminUser: DashboardAdminUserRecord) {
+  return {
+    id: adminUser.id,
+    name: adminUser.name,
+    email: adminUser.email,
+    phone: adminUser.phone,
+    department: adminUser.department,
+    role: adminUser.role,
+    twoFactor: adminUser.twoFactor,
+    two_factor: adminUser.twoFactor,
+    ipWhitelist: adminUser.ipWhitelist,
+    ip_whitelist: adminUser.ipWhitelist,
+    permissions: adminUser.permissions,
+    status: adminUser.status,
+    lastLogin: adminUser.lastLogin,
+    last_login: adminUser.lastLogin,
+    createdAt: adminUser.createdAt,
+    created_at: adminUser.createdAt,
+    updatedAt: adminUser.updatedAt,
+    updated_at: adminUser.updatedAt,
+  };
+}
+
+function serializeDashboardRecord(record: DashboardRecord) {
+  return {
+    id: record.id,
+    type: record.type,
+    title: record.title,
+    status: record.status,
+    values: record.values,
+    createdAt: record.createdAt,
+    created_at: record.createdAt,
+    updatedAt: record.updatedAt,
+    updated_at: record.updatedAt,
+  };
+}
+
+function getBillingPackage(packageId?: string) {
+  return (
+    billingPackages.find((billingPackage) => billingPackage.id === packageId) ??
+    billingPackages.find((billingPackage) => billingPackage.id === DEFAULT_BILLING_PACKAGE_ID) ??
+    billingPackages[0]
+  );
+}
+
+function normalizeBillingPackageId(packageId?: string) {
+  if (!packageId) {
+    return "";
+  }
+
+  const normalizedPackageId = packageId.trim().toLowerCase();
+  const billingPackage = billingPackages.find((candidate) => candidate.id === normalizedPackageId);
+  return billingPackage?.id ?? "";
+}
+
+function readBillingPackageRecord(value: unknown): BillingPackage | null {
+  const result = readBillingPackageRequest(value);
+  return result.billingPackage ?? null;
+}
+
+function readBillingPackageRequest(
+  value: unknown,
+  existingPackage?: BillingPackage,
+  packageIdOverride = "",
+): { billingPackage?: BillingPackage; error?: string } {
+  const record = readRecord(value) ?? {};
+  const rawName =
+    readString(record.name) ||
+    readString(record.packageName) ||
+    readString(record.package_name) ||
+    existingPackage?.name ||
+    "";
+  const rawId =
+    readString(packageIdOverride) ||
+    readString(record.id) ||
+    readString(record.packageId) ||
+    readString(record.package_id) ||
+    existingPackage?.id ||
+    rawName;
+  const id = slugify(rawId);
+
+  if (!id) {
+    return { error: "Package id or name is required" };
+  }
+
+  if (!rawName) {
+    return { error: "Package name is required" };
+  }
+
+  const includedMinutes = readNonNegativeNumber(
+    record.includedMinutes ?? record.included_minutes ?? record.minutes,
+    existingPackage?.includedMinutes ?? 0,
+  );
+  const ratePerMinute = readNonNegativeNumber(
+    record.ratePerMinute ?? record.rate_per_minute ?? record.overagePricePerMinute ?? record.overage_price_per_minute,
+    existingPackage?.ratePerMinute ?? 0.01,
+  );
+  const currency = (readString(record.currency) || existingPackage?.currency || "USD").slice(0, 3).toUpperCase();
+  const now = new Date().toISOString();
+
+  return {
+    billingPackage: {
+      id,
+      name: rawName,
+      description:
+        readString(record.description) ||
+        readString(record.notes) ||
+        readString(record.packageNotes) ||
+        readString(record.package_notes) ||
+        existingPackage?.description ||
+        `${rawName} RTC minute package.`,
+      includedMinutes: roundNumber(includedMinutes),
+      ratePerMinute: roundNumber(ratePerMinute, 6),
+      currency: currency || "USD",
+      createdAt: existingPackage?.createdAt || readString(record.createdAt) || readString(record.created_at) || now,
+      updatedAt: now,
+    },
+  };
+}
+
+function readDashboardDeveloperRecord(value: unknown): DashboardDeveloperRecord | null {
+  const result = readDashboardDeveloperRequest(value);
+  return result.developer ?? null;
+}
+
+function readDashboardDeveloperRequest(value: unknown): { developer?: DashboardDeveloperRecord; error?: string } {
+  const record = readRecord(value) ?? {};
+  const name = readString(record.name ?? record.developerName ?? record.developer_name);
+  const email = readString(record.email ?? record.emailAddress ?? record.email_address).toLowerCase();
+  const company = readString(record.company ?? record.companyName ?? record.company_name);
+
+  if (!name) return { error: "Developer name is required" };
+  if (!email || !isValidEmailAddress(email)) return { error: "Valid developer email is required" };
+  if (!company) return { error: "Company name is required" };
+
+  const now = new Date().toISOString();
+  const id =
+    readString(record.id) ||
+    `dev_${slugify(company || name) || "developer"}_${randomUUID().slice(0, 8)}`;
+  const currency = (readString(record.currency) || "USD").slice(0, 3).toUpperCase();
+
+  return {
+    developer: {
+      id,
+      name,
+      email,
+      company,
+      packageName:
+        readString(record.packageName ?? record.package_name ?? record.package ?? record.billingPackageName) ||
+        "Starter",
+      wallet: readNonNegativeNumber(record.wallet ?? record.walletBalance ?? record.wallet_balance, 0),
+      currency: currency || "USD",
+      minuteLimit: readNonNegativeNumber(record.minuteLimit ?? record.minute_limit ?? record.minutes, 0),
+      status: readString(record.status) || "Active",
+      phone: readString(record.phone),
+      country: readString(record.country) || "Bangladesh",
+      timezone: readString(record.timezone) || "Asia/Dhaka",
+      projectPermission: readBoolean(record.projectPermission ?? record.project_permission, true),
+      sdkDownload: readBoolean(record.sdkDownload ?? record.sdk_download, true),
+      billingAccess: readBoolean(record.billingAccess ?? record.billing_access, true),
+      notes: readString(record.notes),
+      createdAt: readString(record.createdAt ?? record.created_at) || now,
+      updatedAt: now,
+    },
+  };
+}
+
+function readDashboardAdminUserRecord(value: unknown): DashboardAdminUserRecord | null {
+  const result = readDashboardAdminUserRequest(value);
+  return result.adminUser ?? null;
+}
+
+function readDashboardAdminUserRequest(value: unknown): { adminUser?: DashboardAdminUserRecord; error?: string } {
+  const record = readRecord(value) ?? {};
+  const name = readString(record.name ?? record.adminName ?? record.admin_name);
+  const email = readString(record.email ?? record.emailAddress ?? record.email_address).toLowerCase();
+
+  if (!name) return { error: "Admin name is required" };
+  if (!email || !isValidEmailAddress(email)) return { error: "Valid admin email is required" };
+
+  const now = new Date().toISOString();
+  const id =
+    readString(record.id) ||
+    `admin_${slugify(name) || "user"}_${randomUUID().slice(0, 8)}`;
+  const rawPermissions = record.permissions;
+  const permissions = Array.isArray(rawPermissions)
+    ? readStringArray(rawPermissions)
+    : readString(rawPermissions).split(/[,\n]/).map((permission) => permission.trim()).filter(Boolean);
+
+  return {
+    adminUser: {
+      id,
+      name,
+      email,
+      phone: readString(record.phone),
+      department: readString(record.department) || "Support",
+      role: readString(record.role) || "Super Admin",
+      twoFactor: readBoolean(record.twoFactor ?? record.two_factor, true),
+      ipWhitelist: readBoolean(record.ipWhitelist ?? record.ip_whitelist, true),
+      permissions,
+      status: readString(record.status) || "Active",
+      lastLogin: readString(record.lastLogin ?? record.last_login) || "Never",
+      createdAt: readString(record.createdAt ?? record.created_at) || now,
+      updatedAt: now,
+    },
+  };
+}
+
+function readDashboardRecord(value: unknown): DashboardRecord | null {
+  const result = readDashboardRecordRequest(value);
+  return result.record ?? null;
+}
+
+function readDashboardRecordRequest(value: unknown): { record?: DashboardRecord; error?: string } {
+  const input = readRecord(value) ?? {};
+  const values = readRecord(input.values) ?? {};
+  const type = slugify(readString(input.type) || readString(input.formId) || readString(input.form_id));
+
+  if (!type) {
+    return { error: "record type is required" };
+  }
+
+  const now = new Date().toISOString();
+  const statusInput = readString(input.status).toLowerCase();
+  const status = statusInput === "draft" ? "draft" : "active";
+  const id = readString(input.id) || `${type}_${status}_${randomUUID().slice(0, 12)}`;
+
+  return {
+    record: {
+      id,
+      type,
+      title: readString(input.title) || type,
+      status,
+      values,
+      createdAt: readString(input.createdAt ?? input.created_at) || now,
+      updatedAt: now,
+    },
+  };
+}
+
+function upsertBillingPackage(billingPackage: BillingPackage, { persist = true }: { persist?: boolean } = {}) {
+  const existingIndex = billingPackages.findIndex((candidate) => candidate.id === billingPackage.id);
+
+  if (existingIndex >= 0) {
+    billingPackages[existingIndex] = billingPackage;
+  } else {
+    billingPackages.push(billingPackage);
+  }
+
+  if (persist) {
+    savePersistentPlatformStore();
+  }
+}
+
+function deleteBillingPackage(packageId: string) {
+  const existingIndex = billingPackages.findIndex((billingPackage) => billingPackage.id === packageId);
+
+  if (existingIndex >= 0) {
+    billingPackages.splice(existingIndex, 1);
+    savePersistentPlatformStore();
+  }
+}
+
+function getExistingCompanyBillingPackageId(companyId: string) {
+  return getCompanyApps(companyId)[0]?.billingPackageId ?? "";
+}
+
+function getKnownCompanyIds() {
+  return Array.from(
+    new Set(Array.from(clientApps.values()).map((clientApp) => getClientAppCompanyId(clientApp))),
+  );
+}
+
+function getClientAppCompanyId(clientApp: ClientApp) {
+  return clientApp.companyId || clientApp.id;
+}
+
+function getCompanyApps(companyId: string) {
+  return Array.from(clientApps.values()).filter((clientApp) => getClientAppCompanyId(clientApp) === companyId);
+}
+
+function getCompanyServiceStatus(companyApps: ClientApp[]) {
+  const activeAppCount = companyApps.filter(isClientAppActive).length;
+  const disabledAppCount = companyApps.length - activeAppCount;
+  const serviceStatus = disabledAppCount === companyApps.length && companyApps.length > 0
+    ? "disabled"
+    : disabledAppCount > 0
+      ? "partial"
+      : "active";
+
+  return {
+    serviceStatus,
+    service_status: serviceStatus,
+    activeAppCount,
+    active_app_count: activeAppCount,
+    disabledAppCount,
+    disabled_app_count: disabledAppCount,
+  };
+}
+
+function updateCompanyBillingPackage(companyId: string, billingPackageId: string) {
+  const now = new Date().toISOString();
+
+  for (const clientApp of getCompanyApps(companyId)) {
+    clientApp.billingPackageId = billingPackageId;
+    clientApp.updatedAt = now;
+  }
+
+  savePersistentPlatformStore();
+}
+
+function updateCompanyServiceStatus(companyId: string, status: "active" | "disabled") {
+  const now = new Date().toISOString();
+  const appIds = new Set(getCompanyApps(companyId).map((clientApp) => clientApp.id));
+  let revokedTokens = 0;
+  let endedSessions = 0;
+  let disconnectedSockets = 0;
+
+  for (const clientApp of getCompanyApps(companyId)) {
+    clientApp.status = status;
+    clientApp.updatedAt = now;
+  }
+
+  if (status === "disabled") {
+    for (const storedToken of issuedRtcTokens.values()) {
+      if (appIds.has(storedToken.appId) && !storedToken.revokedAt) {
+        storedToken.revokedAt = now;
+        revokedTokens += 1;
+      }
+    }
+
+    for (const session of sessions.values()) {
+      if (appIds.has(session.appId) && !session.endedAt) {
+        session.endedAt = now;
+        endedSessions += 1;
+      }
+    }
+
+    for (const socket of io.sockets.sockets.values()) {
+      if (appIds.has(readString(socket.data.appId))) {
+        socket.emit("room:error", { message: "RTC service has been disabled for this company" });
+        socket.disconnect(true);
+        disconnectedSockets += 1;
+      }
+    }
+  }
+
+  savePersistentPlatformStore();
+
+  return {
+    serviceStatus: status,
+    service_status: status,
+    revokedTokens,
+    revoked_tokens: revokedTokens,
+    endedSessions,
+    ended_sessions: endedSessions,
+    disconnectedSockets,
+    disconnected_sockets: disconnectedSockets,
+  };
+}
+
+function isClientAppActive(clientApp: ClientApp) {
+  return (clientApp.status || "active") === "active";
+}
+
+function createManualMinuteAdjustment({
+  companyId,
+  companyName,
+  minutes,
+  note,
+  createdBy,
+}: {
+  companyId: string;
+  companyName: string;
+  minutes: number;
+  note: string;
+  createdBy: string;
+}) {
+  const adjustment: ManualMinuteAdjustment = {
+    id: `minutes_${randomUUID()}`,
+    companyId,
+    companyName,
+    minutes: roundNumber(minutes),
+    note,
+    createdAt: new Date().toISOString(),
+    createdBy,
+  };
+
+  manualMinuteAdjustments.push(adjustment);
+  savePersistentPlatformStore();
+  return adjustment;
+}
+
+function getCompanyMinuteAdjustments(companyId: string) {
+  return manualMinuteAdjustments.filter((adjustment) => adjustment.companyId === companyId);
+}
+
+function getManualMinuteAllowance(companyId: string) {
+  return roundNumber(
+    getCompanyMinuteAdjustments(companyId).reduce((total, adjustment) => total + adjustment.minutes, 0),
+  );
+}
+
+function createUniqueCompanyId(value: string) {
+  const base = slugify(value) || `company-${randomUUID().slice(0, 8)}`;
+  let candidate = base;
+  let suffix = 2;
+
+  while (getCompanyApps(candidate).length > 0) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+
+  return candidate;
 }
 
 function createUniqueAppId(value: string) {
@@ -2749,11 +2145,18 @@ function ensureRoomForRtcMode(appId: string, roomId: string, rtcMode: string) {
   const existing = rooms.get(scopedKey(appId, roomId));
 
   if (existing) {
-    if ((isOneToOneVoiceMode(rtcMode) || isOneToOneVideoMode(rtcMode)) && (existing.maxParticipants > 2 || existing.maxMicCount > 2)) {
+    if ((isOneToOneVoiceMode(rtcMode) || isOneToOneVideoMode(rtcMode)) && (existing.maxParticipants !== 2 || existing.maxMicCount !== 2 || existing.roomType !== normalizeRtcMode(rtcMode))) {
       return ensureRoom(appId, roomId, {
         roomType: normalizeRtcMode(rtcMode),
         maxParticipants: 2,
         maxMicCount: 2,
+      });
+    }
+
+    if (isSoloVideoLiveMode(rtcMode) && existing.maxMicCount !== 1) {
+      return ensureRoom(appId, roomId, {
+        roomType: normalizeRtcMode(rtcMode),
+        maxMicCount: 1,
       });
     }
 
@@ -2771,16 +2174,21 @@ function ensureRoomForRtcMode(appId: string, roomId: string, rtcMode: string) {
 }
 
 function getCompanyBillingSummary(
-  appId: string,
+  appOrCompanyId: string,
   {
     generatedAt = new Date().toISOString(),
     includeSessions = false,
   }: { generatedAt?: string; includeSessions?: boolean } = {},
 ) {
-  const clientApp = clientApps.get(appId);
+  const selectedApp = clientApps.get(appOrCompanyId);
+  const companyId = selectedApp ? getClientAppCompanyId(selectedApp) : appOrCompanyId;
+  const companyApps = getCompanyApps(companyId);
+  const primaryApp = selectedApp ?? companyApps[0];
+  const companyAppIds = new Set(companyApps.map((clientApp) => clientApp.id));
+  const billingPackage = getBillingPackage(primaryApp?.billingPackageId);
   const now = Date.parse(generatedAt);
   const timestamp = Number.isFinite(now) ? now : Date.now();
-  const appSessions = Array.from(sessions.values()).filter((session) => session.appId === appId);
+  const appSessions = Array.from(sessions.values()).filter((session) => companyAppIds.has(session.appId));
   const usageByMode: Record<
     string,
     {
@@ -2799,7 +2207,7 @@ function getCompanyBillingSummary(
   > = {};
 
   let usedSeconds = 0;
-  let billableMinutes = 0;
+  let meteredMinutes = 0;
   let activeSessions = 0;
 
   for (const session of appSessions) {
@@ -2808,7 +2216,7 @@ function getCompanyBillingSummary(
     const rtcMode = normalizeRtcMode(session.rtcMode);
 
     usedSeconds += durationSeconds;
-    billableMinutes += sessionBillableMinutes;
+    meteredMinutes += sessionBillableMinutes;
 
     if (!session.endedAt) {
       activeSessions += 1;
@@ -2844,17 +2252,48 @@ function getCompanyBillingSummary(
     usageByMode[rtcMode] = existingMode;
   }
 
-  const estimatedAmount = roundNumber(billableMinutes * RTC_BILLING_RATE_PER_MINUTE);
+  const packageIncludedMinutes = billingPackage.includedMinutes;
+  const addedMinutes = getManualMinuteAllowance(companyId);
+  const minuteAdjustments = getCompanyMinuteAdjustments(companyId);
+  const includedMinutes = roundNumber(packageIncludedMinutes + addedMinutes);
+  const billableMinutes = Math.max(0, meteredMinutes - includedMinutes);
+  const availableMinutes = Math.max(0, includedMinutes - meteredMinutes);
+  const estimatedAmount = roundNumber(billableMinutes * billingPackage.ratePerMinute);
+  const serviceStatus = getCompanyServiceStatus(companyApps);
   const recentSessions = [...appSessions]
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
     .slice(0, 100)
-    .map((session) => serializeBillingSession(session, timestamp));
+    .map((session) => serializeBillingSession(session, timestamp, billingPackage.ratePerMinute));
+  const companyName = primaryApp?.companyName ?? primaryApp?.name ?? companyId;
+  const serializedBillingPackage = serializeBillingPackage(billingPackage);
 
   return {
-    appId,
-    app_id: appId,
-    companyName: clientApp?.name ?? appId,
-    company_name: clientApp?.name ?? appId,
+    appId: primaryApp?.id ?? appOrCompanyId,
+    app_id: primaryApp?.id ?? appOrCompanyId,
+    appIds: companyApps.map((clientApp) => clientApp.id),
+    app_ids: companyApps.map((clientApp) => clientApp.id),
+    appCount: companyApps.length,
+    app_count: companyApps.length,
+    ...serviceStatus,
+    apps: companyApps.map((clientApp) => serializeCompanyBillingApp(clientApp, timestamp)),
+    companyId,
+    company_id: companyId,
+    companyName,
+    company_name: companyName,
+    billingPackageId: billingPackage.id,
+    billing_package_id: billingPackage.id,
+    billingPackage: serializedBillingPackage,
+    billing_package: serializedBillingPackage,
+    packageIncludedMinutes,
+    package_included_minutes: packageIncludedMinutes,
+    addedMinutes,
+    added_minutes: addedMinutes,
+    includedMinutes,
+    included_minutes: includedMinutes,
+    availableMinutes: roundNumber(availableMinutes),
+    available_minutes: roundNumber(availableMinutes),
+    minuteAdjustments: minuteAdjustments.map(serializeManualMinuteAdjustment),
+    minute_adjustments: minuteAdjustments.map(serializeManualMinuteAdjustment),
     totalSessions: appSessions.length,
     total_sessions: appSessions.length,
     activeSessions,
@@ -2863,13 +2302,15 @@ function getCompanyBillingSummary(
     used_seconds: usedSeconds,
     usedMinutes: roundNumber(usedSeconds / 60),
     used_minutes: roundNumber(usedSeconds / 60),
+    meteredMinutes,
+    metered_minutes: meteredMinutes,
     billableMinutes,
     billable_minutes: billableMinutes,
-    ratePerMinute: RTC_BILLING_RATE_PER_MINUTE,
-    rate_per_minute: RTC_BILLING_RATE_PER_MINUTE,
+    ratePerMinute: billingPackage.ratePerMinute,
+    rate_per_minute: billingPackage.ratePerMinute,
     estimatedAmount,
     estimated_amount: estimatedAmount,
-    currency: "USD",
+    currency: billingPackage.currency,
     paymentGateway: false,
     payment_gateway: false,
     usageByMode: Object.values(usageByMode),
@@ -2880,10 +2321,51 @@ function getCompanyBillingSummary(
   };
 }
 
-function serializeBillingSession(session: SessionRecord, now = Date.now()) {
+function serializeCompanyBillingApp(clientApp: ClientApp, now = Date.now()) {
+  const appSessions = Array.from(sessions.values()).filter((session) => session.appId === clientApp.id);
+  const usedSeconds = appSessions.reduce(
+    (totalSeconds, session) => totalSeconds + getSessionDurationSeconds(session, now),
+    0,
+  );
+  const meteredMinutes = appSessions.reduce(
+    (totalMinutes, session) => totalMinutes + getSessionBillableMinutes(session, now),
+    0,
+  );
+  const activeSessions = appSessions.filter((session) => !session.endedAt).length;
+
+  return {
+    id: clientApp.id,
+    appId: clientApp.id,
+    app_id: clientApp.id,
+    appKey: clientApp.appKey,
+    app_key: clientApp.appKey,
+    name: clientApp.name,
+    status: clientApp.status,
+    packageName: clientApp.packageName,
+    package_name: clientApp.packageName,
+    bundleId: clientApp.bundleId,
+    bundle_id: clientApp.bundleId,
+    totalSessions: appSessions.length,
+    total_sessions: appSessions.length,
+    activeSessions,
+    active_sessions: activeSessions,
+    usedSeconds,
+    used_seconds: usedSeconds,
+    usedMinutes: roundNumber(usedSeconds / 60),
+    used_minutes: roundNumber(usedSeconds / 60),
+    meteredMinutes,
+    metered_minutes: meteredMinutes,
+  };
+}
+
+function serializeBillingSession(
+  session: SessionRecord,
+  now = Date.now(),
+  ratePerMinute = RTC_BILLING_RATE_PER_MINUTE,
+) {
   const durationSeconds = getSessionDurationSeconds(session, now);
   const billableMinutes = getSessionBillableMinutes(session, now);
-  const estimatedAmount = roundNumber(billableMinutes * RTC_BILLING_RATE_PER_MINUTE);
+  const estimatedAmount = roundNumber(billableMinutes * ratePerMinute);
 
   return {
     ...session,
@@ -2935,6 +2417,7 @@ function startSession(input: Omit<SessionRecord, "id" | "startedAt">) {
 
   if (existingSession && !existingSession.endedAt) {
     Object.assign(existingSession, input);
+    savePersistentPlatformStore();
     return existingSession;
   }
 
@@ -2946,6 +2429,7 @@ function startSession(input: Omit<SessionRecord, "id" | "startedAt">) {
 
   sessions.set(session.id, session);
   activeSessionByUserRoom.set(key, session.id);
+  savePersistentPlatformStore();
   return session;
 }
 
@@ -2960,6 +2444,7 @@ function endSession(appId: string, roomId: string, userId: string) {
 
   session.endedAt = new Date().toISOString();
   activeSessionByUserRoom.delete(key);
+  savePersistentPlatformStore();
   return session;
 }
 
@@ -3052,12 +2537,10 @@ function defaultPermissionsForRtcMode(rtcMode: string, cameraEnabled = !isAudioO
 function isAudioOnlyRtcMode(rtcMode: string) {
   const normalized = normalizeRtcMode(rtcMode);
   return normalized === "voice"
-    || normalized === "audio"
     || normalized === "voice_call"
     || normalized === "one_to_one_voice"
     || normalized === "one_to_one_voice_call"
     || normalized === "group_voice"
-    || normalized === "group_voice_chat"
     || normalized === "youtube"
     || normalized === "youtube_room";
 }
@@ -3089,16 +2572,89 @@ function isLiveRtcMode(rtcMode: string) {
     || normalized === "live_video_pk";
 }
 
+function isSoloVideoLiveMode(rtcMode: string) {
+  const normalized = normalizeRtcMode(rtcMode);
+  return normalized === "solo_video_live";
+}
+
 function getDefaultRoomCapacityForMode(rtcMode: string) {
   if (isOneToOneVoiceMode(rtcMode) || isOneToOneVideoMode(rtcMode)) {
     return { maxParticipants: 2, maxMicCount: 2 };
+  }
+
+  if (isSoloVideoLiveMode(rtcMode)) {
+    return { maxParticipants: DEFAULT_ROOM_CAPACITY, maxMicCount: 1 };
   }
 
   return { maxParticipants: DEFAULT_ROOM_CAPACITY, maxMicCount: DEFAULT_ROOM_CAPACITY };
 }
 
 function normalizeRtcMode(rtcMode: string) {
-  return readString(rtcMode).toLowerCase() || "video";
+  const normalized = readString(rtcMode).toLowerCase().replace(/-/g, "_");
+
+  if (!normalized) return "video";
+  if (
+    normalized === "audio"
+    || normalized === "audio_room"
+    || normalized === "normal_audio"
+    || normalized === "normal_audio_room"
+    || normalized === "voice_room"
+    || normalized === "music"
+    || normalized === "music_room"
+  ) {
+    return "voice";
+  }
+  if (
+    normalized === "one_to_one_audio"
+    || normalized === "one_to_one_audio_room"
+    || normalized === "one_to_one_voice_room"
+  ) {
+    return "voice_call";
+  }
+  if (
+    normalized === "one_to_one_video"
+    || normalized === "one_to_one_video_call"
+    || normalized === "one_to_one_video_room"
+  ) {
+    return "video_call";
+  }
+  if (
+    normalized === "group_audio"
+    || normalized === "group_audio_room"
+    || normalized === "group_voice_room"
+    || normalized === "group_voice_chat"
+  ) {
+    return "group_voice";
+  }
+  if (
+    normalized === "group_video_room"
+    || normalized === "group_video_chat"
+  ) {
+    return "group_video";
+  }
+  if (
+    normalized === "youtube_room"
+    || normalized === "youtube_audio"
+    || normalized === "youtube_audio_room"
+    || normalized === "youtube_music"
+    || normalized === "youtube_music_room"
+    || normalized === "youtube_voice"
+    || normalized === "youtube_voice_room"
+    || normalized === "voice_youtube_room"
+    || normalized === "voice_room_with_youtube"
+    || normalized === "youtube_watch_party"
+    || normalized === "shared_youtube_voice_room"
+  ) {
+    return "youtube";
+  }
+  if (normalized === "pk_live" || normalized === "live_video_pk") {
+    return "live_pk";
+  }
+  if (normalized === "solo_live") {
+    return "solo_video_live";
+  }
+
+  return normalized;
 }
 
 function evaluateSecurityContent(text: string, category: string) {
@@ -3228,6 +2784,15 @@ function handleSendRoomMessage(
     const text = readString(payload.text ?? payload.message ?? payload.content ?? payload.caption);
     const mediaUrl = readString(payload.mediaUrl ?? payload.media_url ?? payload.url);
     const mimeType = readString(payload.mimeType ?? payload.mime_type);
+    const durationSeconds = readNonNegativeNumber(payload.durationSeconds ?? payload.duration_seconds, 0);
+    const replyToMessageId = readString(
+      payload.replyToMessageId
+        ?? payload.reply_to_message_id
+        ?? payload.replyId
+        ?? payload.reply_id
+        ?? payload.parentMessageId
+        ?? payload.parent_message_id,
+    );
 
     if ((kind === "message" || kind === "comment") && !text) {
       return { error: "Message text is required" };
@@ -3239,6 +2804,14 @@ function handleSendRoomMessage(
 
     if (kind === "image" && !isAllowedImageMedia(mediaUrl, mimeType)) {
       return { error: "Image message requires png, jpg, jpeg, webp, gif, svg, or svga media" };
+    }
+
+    const replyToMessage = replyToMessageId
+      ? getRoomMessages(appId, roomId).find((item) => item.id === replyToMessageId)
+      : undefined;
+
+    if (replyToMessageId && !replyToMessage) {
+      return { error: "Reply target message was not found" };
     }
 
     const securityText = [text, readString(payload.altText ?? payload.alt_text), mediaUrl].filter(Boolean).join(" ");
@@ -3283,8 +2856,9 @@ function handleSendRoomMessage(
       text,
       mediaUrl,
       mimeType,
-      durationSeconds: readNonNegativeNumber(payload.durationSeconds ?? payload.duration_seconds, 0),
-      replyToMessageId: readString(payload.replyToMessageId ?? payload.reply_to_message_id),
+      durationSeconds,
+      replyToMessageId,
+      replyTo: replyToMessage ? createChatMessageReplyPreview(replyToMessage) : readReplyPreview(payload.replyTo ?? payload.reply_to),
       status: "sent",
       deletedForUserIds: [],
       security,
@@ -3305,8 +2879,13 @@ function handleSendRoomMessage(
   callback?.(result);
 }
 
-function updateMessageStatus(socket: Socket, payload: Record<string, unknown>, status: "unsent" | "deleted") {
-  withJoinedParticipant(socket, "message:error", ({ appId, roomId, room, participant }) => {
+function updateMessageStatus(
+  socket: Socket,
+  payload: Record<string, unknown>,
+  status: "unsent" | "deleted",
+  callback?: (result: unknown) => void,
+) {
+  const result = withJoinedParticipant(socket, "message:error", ({ appId, roomId, room, participant }) => {
     const messageId = readString(payload.messageId ?? payload.message_id ?? payload.id);
     const message = getRoomMessages(appId, roomId).find((item) => item.id === messageId);
 
@@ -3335,6 +2914,8 @@ function updateMessageStatus(socket: Socket, payload: Record<string, unknown>, s
     io.to(roomChannel(appId, roomId)).emit("message:updated", serializeChatMessage(message));
     return { message: serializeChatMessage(message) };
   });
+
+  callback?.(result);
 }
 
 function updateRoomProfile(socket: Socket, payload: Record<string, unknown>) {
@@ -3767,12 +3348,24 @@ function readVideoEffectState(value: unknown, fallback: VideoEffectState = creat
   const record = readRecord(value) ?? {};
 
   return {
+    preset: readString(record.preset) || fallback.preset,
     filter: readString(record.filter) || fallback.filter,
     aiFilter: readString(record.aiFilter) || readString(record.ai_filter) || fallback.aiFilter,
     sticker: readString(record.sticker) || fallback.sticker,
+    effectPackId: readString(record.effectPackId) || readString(record.effect_pack_id) || fallback.effectPackId,
+    filterIntensity: readEffectLevel(record.filterIntensity ?? record.filter_intensity, fallback.filterIntensity),
+    stickerIntensity: readEffectLevel(record.stickerIntensity ?? record.sticker_intensity, fallback.stickerIntensity),
     faceDetectEnabled: readBoolean(
       record.faceDetectEnabled ?? record.face_detect_enabled,
       fallback.faceDetectEnabled,
+    ),
+    faceLandmarksEnabled: readBoolean(
+      record.faceLandmarksEnabled ?? record.face_landmarks_enabled,
+      fallback.faceLandmarksEnabled,
+    ),
+    faceContourEnabled: readBoolean(
+      record.faceContourEnabled ?? record.face_contour_enabled,
+      fallback.faceContourEnabled,
     ),
     beautyEnabled: readBoolean(record.beautyEnabled ?? record.beauty_enabled, fallback.beautyEnabled),
     beautyLevel: readEffectLevel(record.beautyLevel ?? record.beauty_level, fallback.beautyLevel),
@@ -3780,25 +3373,122 @@ function readVideoEffectState(value: unknown, fallback: VideoEffectState = creat
     whiteningLevel: readEffectLevel(record.whiteningLevel ?? record.whitening_level, fallback.whiteningLevel),
     eyeLevel: readEffectLevel(record.eyeLevel ?? record.eye_level, fallback.eyeLevel),
     faceSlimLevel: readEffectLevel(record.faceSlimLevel ?? record.face_slim_level, fallback.faceSlimLevel),
+    makeupIntensity: readEffectLevel(record.makeupIntensity ?? record.makeup_intensity, fallback.makeupIntensity),
+    faceDetection: readRecord(record.faceDetection ?? record.face_detection) ?? fallback.faceDetection,
     makeup: readRecord(record.makeup) ?? fallback.makeup,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function readVoiceEffectState(value: unknown, fallback: VoiceEffectState = createDefaultVoiceEffectState()) {
+  const record = readRecord(value) ?? {};
+  const preset = normalizeVoicePreset(record.preset ?? fallback.preset);
+  const presetDefaults = createVoiceEffectPreset(preset);
+  const usePresetDefaults = Object.prototype.hasOwnProperty.call(record, "preset");
+
+  return {
+    preset,
+    enabled: readBoolean(record.enabled, usePresetDefaults ? presetDefaults.enabled : fallback.enabled) && preset !== "none",
+    pitchSemitones: readRangedNumber(
+      record.pitchSemitones ?? record.pitch_semitones,
+      usePresetDefaults ? presetDefaults.pitchSemitones : fallback.pitchSemitones,
+      -12,
+      12,
+    ),
+    formantShift: readRangedNumber(
+      record.formantShift ?? record.formant_shift,
+      usePresetDefaults ? presetDefaults.formantShift : fallback.formantShift,
+      -1,
+      1,
+    ),
+    robotLevel: readEffectLevel(
+      record.robotLevel ?? record.robot_level,
+      usePresetDefaults ? presetDefaults.robotLevel : fallback.robotLevel,
+    ),
+    echoLevel: readEffectLevel(
+      record.echoLevel ?? record.echo_level,
+      usePresetDefaults ? presetDefaults.echoLevel : fallback.echoLevel,
+    ),
+    reverbLevel: readEffectLevel(
+      record.reverbLevel ?? record.reverb_level,
+      usePresetDefaults ? presetDefaults.reverbLevel : fallback.reverbLevel,
+    ),
     updatedAt: new Date().toISOString(),
   };
 }
 
 function createDefaultVideoEffectState(): VideoEffectState {
   return {
+    preset: "none",
     filter: "none",
     aiFilter: "none",
     sticker: "",
+    effectPackId: "",
+    filterIntensity: 100,
+    stickerIntensity: 100,
     faceDetectEnabled: false,
+    faceLandmarksEnabled: false,
+    faceContourEnabled: false,
     beautyEnabled: false,
     beautyLevel: 0,
     smoothingLevel: 0,
     whiteningLevel: 0,
     eyeLevel: 0,
     faceSlimLevel: 0,
+    makeupIntensity: 100,
+    faceDetection: {},
     makeup: {},
   };
+}
+
+function createDefaultVoiceEffectState(): VoiceEffectState {
+  return createVoiceEffectPreset("none");
+}
+
+function createVoiceEffectPreset(preset: string): VoiceEffectState {
+  const normalized = normalizeVoicePreset(preset);
+  const base = {
+    preset: normalized,
+    enabled: normalized !== "none",
+    pitchSemitones: 0,
+    formantShift: 0,
+    robotLevel: 0,
+    echoLevel: 0,
+    reverbLevel: 0,
+  };
+
+  if (normalized === "deep") {
+    return { ...base, pitchSemitones: -5, formantShift: -0.35 };
+  }
+
+  if (normalized === "chipmunk") {
+    return { ...base, pitchSemitones: 5, formantShift: 0.35 };
+  }
+
+  if (normalized === "robot") {
+    return { ...base, robotLevel: 85 };
+  }
+
+  if (normalized === "echo") {
+    return { ...base, echoLevel: 55, reverbLevel: 35 };
+  }
+
+  if (normalized === "broadcast") {
+    return { ...base, pitchSemitones: -1, reverbLevel: 18 };
+  }
+
+  return { ...base, enabled: false };
+}
+
+function normalizeVoicePreset(value: unknown) {
+  const preset = readString(value).toLowerCase();
+
+  if (preset === "deep" || preset === "male" || preset === "low") return "deep";
+  if (preset === "chipmunk" || preset === "child" || preset === "high") return "chipmunk";
+  if (preset === "robot" || preset === "robotic") return "robot";
+  if (preset === "echo" || preset === "reverb") return "echo";
+  if (preset === "broadcast" || preset === "studio" || preset === "radio") return "broadcast";
+  return "none";
 }
 
 function readEffectLevel(value: unknown, fallback: number) {
@@ -3809,6 +3499,16 @@ function readEffectLevel(value: unknown, fallback: number) {
   }
 
   return Math.min(100, Math.max(0, numberValue));
+}
+
+function readRangedNumber(value: unknown, fallback: number, min: number, max: number) {
+  const numberValue = typeof value === "number" ? value : Number(readString(value));
+
+  if (!Number.isFinite(numberValue)) {
+    return fallback;
+  }
+
+  return Math.min(max, Math.max(min, numberValue));
 }
 
 function serializeYoutubeRoomState(state: YoutubeRoomState) {
@@ -3822,8 +3522,12 @@ function serializeYoutubeRoomState(state: YoutubeRoomState) {
     videoUrl: state.videoUrl,
     video_url: state.videoUrl,
     title: state.title,
+    thumbnailUrl: state.thumbnailUrl,
+    thumbnail_url: state.thumbnailUrl,
+    volume: state.volume,
     playbackState: state.playbackState,
     playback_state: state.playbackState,
+    playing: state.playbackState === "playing",
     positionSeconds: state.positionSeconds,
     position_seconds: state.positionSeconds,
     updatedAt: state.updatedAt,
@@ -3999,6 +3703,8 @@ function serializeChatMessage(message: ChatMessageRecord) {
     duration_seconds: message.durationSeconds,
     replyToMessageId: message.replyToMessageId,
     reply_to_message_id: message.replyToMessageId,
+    replyTo: message.replyTo,
+    reply_to: message.replyTo,
     status: message.status,
     deletedForUserIds: message.deletedForUserIds,
     deleted_for_user_ids: message.deletedForUserIds,
@@ -4008,6 +3714,50 @@ function serializeChatMessage(message: ChatMessageRecord) {
     created_at: message.createdAt,
     updatedAt: message.updatedAt,
     updated_at: message.updatedAt,
+  };
+}
+
+function createChatMessageReplyPreview(message: ChatMessageRecord): ChatMessageReplyPreview {
+  return {
+    id: message.id,
+    senderUserId: message.senderUserId,
+    senderExternalUserId: message.senderExternalUserId,
+    kind: message.kind,
+    text: message.text,
+    mediaUrl: message.mediaUrl,
+    mimeType: message.mimeType,
+    durationSeconds: message.durationSeconds,
+    status: message.status,
+    createdAt: message.createdAt,
+  };
+}
+
+function readReplyPreview(value: unknown): ChatMessageReplyPreview | undefined {
+  const record = readRecord(value);
+
+  if (!record) {
+    return undefined;
+  }
+
+  const id = readString(record.id ?? record.messageId ?? record.message_id);
+
+  if (!id) {
+    return undefined;
+  }
+
+  return {
+    id,
+    senderUserId: readString(record.senderUserId ?? record.sender_user_id),
+    senderExternalUserId: readString(record.senderExternalUserId ?? record.sender_external_user_id) || undefined,
+    kind: readMessageKind(record.kind ?? record.type),
+    text: readString(record.text ?? record.message ?? record.caption),
+    mediaUrl: readString(record.mediaUrl ?? record.media_url ?? record.url) || undefined,
+    mimeType: readString(record.mimeType ?? record.mime_type) || undefined,
+    durationSeconds: readNonNegativeNumber(record.durationSeconds ?? record.duration_seconds, 0),
+    status: readString(record.status) === "unsent" || readString(record.status) === "deleted"
+      ? readString(record.status) as "unsent" | "deleted"
+      : "sent",
+    createdAt: readString(record.createdAt ?? record.created_at) || new Date().toISOString(),
   };
 }
 
@@ -4147,7 +3897,9 @@ function getSocketUserKey(socket: Socket) {
 function readMessageKind(value: unknown): ChatMessageKind {
   const kind = readString(value).toLowerCase();
 
-  if (kind === "comment" || kind === "voice" || kind === "image") {
+  if (kind === "comment" || kind === "voice" || kind === "audio" || kind === "image" || kind === "photo") {
+    if (kind === "audio") return "voice";
+    if (kind === "photo") return "image";
     return kind;
   }
 
@@ -4156,10 +3908,26 @@ function readMessageKind(value: unknown): ChatMessageKind {
 
 function normalizeGiftAssetType(value: unknown) {
   const raw = readString(value).toLowerCase();
+  const mimeTypeMap: Record<string, string> = {
+    "image/svg+xml": "svg",
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "application/json": "json",
+    "application/x-svga": "svga",
+    "application/svga": "svga",
+  };
+
+  if (mimeTypeMap[raw]) {
+    return mimeTypeMap[raw];
+  }
+
   const extension = raw.includes(".")
     ? raw.split(/[?#]/)[0].split(".").pop() ?? ""
     : raw;
-  const normalized = extension === "jpeg" ? "jpg" : extension;
+  const normalized = extension === "jpeg" ? "jpg" : extension.replace(/^image\//, "");
   const allowed = new Set(["svga", "svg", "png", "jpg", "webp", "gif", "json", "lottie"]);
   return allowed.has(normalized) ? normalized : "";
 }
@@ -4217,6 +3985,16 @@ function trimRecords<T>(records: T[], max: number) {
 function readNonNegativeNumber(value: unknown, fallback: number) {
   const numberValue = typeof value === "number" ? value : Number(readString(value));
   return Number.isFinite(numberValue) && numberValue >= 0 ? numberValue : fallback;
+}
+
+function readClampedNumber(value: unknown, fallback: number, min: number, max: number) {
+  const numberValue = typeof value === "number" ? value : Number(readString(value));
+
+  if (!Number.isFinite(numberValue)) {
+    return fallback;
+  }
+
+  return Math.min(max, Math.max(min, numberValue));
 }
 
 function getRoomState(appId: string, roomId: string) {
@@ -4302,65 +4080,12 @@ function serializeParticipant(participant: ParticipantState) {
     screen_share_enabled: participant.screenShareEnabled,
     videoEffects: participant.videoEffects,
     video_effects: participant.videoEffects,
+    voiceEffects: participant.voiceEffects,
+    voice_effects: participant.voiceEffects,
     permissions: participant.permissions,
     joinedAt: participant.joinedAt,
     joined_at: participant.joinedAt,
     lastSeenAt: participant.lastSeenAt,
     last_seen_at: participant.lastSeenAt,
   };
-}
-
-function readString(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function readPositiveNumber(value: unknown) {
-  const numberValue = typeof value === "number" ? value : Number(readString(value));
-  return Number.isFinite(numberValue) && numberValue > 0 ? numberValue : null;
-}
-
-function readBoolean(value: unknown, fallback: boolean) {
-  if (typeof value === "boolean") {
-    return value;
-  }
-
-  if (typeof value === "string") {
-    if (value.toLowerCase() === "true") {
-      return true;
-    }
-
-    if (value.toLowerCase() === "false") {
-      return false;
-    }
-  }
-
-  return fallback;
-}
-
-function readPermissions(value: unknown, fallback: RtcPermission[]) {
-  if (!Array.isArray(value)) {
-    return fallback;
-  }
-
-  const permissions = value
-    .map((permission) => readString(permission))
-    .filter(Boolean);
-
-  return permissions.length > 0 ? permissions : fallback;
-}
-
-function readStringArray(value: unknown) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.map((item) => readString(item)).filter(Boolean);
-}
-
-function readRecord(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-
-  return value as Record<string, unknown>;
 }

@@ -29,9 +29,35 @@ rtc-android-sdk/rtc-default-sdk/build/outputs/aar/rtc-default-sdk-release.aar
 rtc-android-sdk/rtc-default-sdk/build/outputs/aar/rtc-default-sdk-release-self-contained.aar
 ```
 
-Use `rtc-default-sdk-release-self-contained.aar` when distributing the SDK to an app team. The repository root `rtc-default-sdk-release.aar` is also copied from that integration-safe build.
+Use `rtc-default-sdk-release-self-contained.aar` when distributing the SDK to an
+Android app team. The build also syncs that integration-safe AAR to:
+
+```text
+web/public/sdk/android-sdk-4.2.1.aar
+rtc_flutter_sdk/android/libs/android-sdk-4.2.1.aar
+```
 
 The integration-safe AAR bundles the WebRTC classes and native libraries, but keeps Socket.IO, Engine.IO, OkHttp, and Okio as normal Gradle dependencies. This avoids duplicate-class failures in apps that already resolve `socket.io-client` or `engine.io-client`.
+
+## Upload The SDK AAR To The Dashboard
+
+Admins can replace the downloadable Android SDK AAR from the SDK Center. The
+same upload updates the Flutter package's bundled Android AAR:
+
+```text
+web/public/sdk/android-sdk-4.2.1.aar
+rtc_flutter_sdk/android/libs/android-sdk-4.2.1.aar
+```
+
+Server tools can upload the rebuilt AAR directly:
+
+```bash
+curl -X PUT https://funint.online/admin/sdk-downloads/android \
+  -H "Authorization: Bearer <admin-session-or-RTC_ADMIN_KEY>" \
+  -H "Content-Type: application/vnd.android.package-archive" \
+  -H "X-SDK-File-Name: android-sdk-4.2.1.aar" \
+  --data-binary @web/public/sdk/android-sdk-4.2.1.aar
+```
 
 The SDK package exposed by the AAR is:
 
@@ -47,7 +73,7 @@ import com.rtcone.sdk.RtcDashboardSession
 Copy the release AAR into the client Android app:
 
 ```text
-app/libs/rtc-default-sdk-release.aar
+app/libs/android-sdk-4.2.1.aar
 ```
 
 In the client app module Gradle file, add the local AAR, Socket.IO, and OkHttp. The release AAR embeds WebRTC and WebRTC native libraries. It deliberately does not embed Socket.IO, Engine.IO, OkHttp, or Okio because many Android and Flutter apps already include those modules through other plugins; embedding them causes duplicate-class build failures such as `Duplicate class io.socket.engineio... found in modules engine.io-client-2.1.0 and rtc-update.aar`.
@@ -64,7 +90,7 @@ android {
 }
 
 dependencies {
-    implementation(files("libs/rtc-default-sdk-release.aar"))
+    implementation(files("libs/android-sdk-4.2.1.aar"))
     implementation("io.socket:socket.io-client:2.1.2") {
         exclude(group = "org.json", module = "json")
     }
@@ -84,7 +110,7 @@ android {
 }
 
 dependencies {
-    implementation files("libs/rtc-default-sdk-release.aar")
+    implementation files("libs/android-sdk-4.2.1.aar")
     implementation("io.socket:socket.io-client:2.1.2") {
         exclude group: "org.json", module: "json"
     }
@@ -100,6 +126,20 @@ For Flutter host apps, use the repository package `rtc_flutter_sdk`. It embeds t
 dependencies:
   rtc_flutter_sdk:
     path: ../rtc_flutter_sdk
+```
+
+Also expose the SDK AAR folder in the Flutter app's `android/build.gradle.kts`:
+
+```kotlin
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        flatDir {
+            dirs(rootProject.file("../../rtc_flutter_sdk/android/libs"))
+        }
+    }
+}
 ```
 
 ```dart
@@ -251,7 +291,10 @@ rtc?.muteLocalAudio(true)
 rtc?.setSpeakerphoneOn(true)
 rtc?.setLocalVideoEnabled(true)
 rtc?.switchCamera()
-rtc?.setNoiseCancellationEnabled(true)
+val noiseCancellationOn = rtc?.enableNoiseCancellation()
+val noiseCancellationEnabled = rtc?.toggleNoiseCancellation()
+rtc?.setVoiceChangerPreset("deep")
+rtc?.clearVoiceEffects()
 rtc?.sendMessage("Hello")
 rtc?.leaveRoom()
 rtc?.release()
@@ -322,14 +365,14 @@ private fun startRtc() {
 }
 ```
 
-## Start An Audio-Only Room
+## Start A Voice Room
 
-For voice rooms, issue a token with audio permissions and use the audio room config so the SDK does not create a camera track.
+For voice rooms, issue a token with audio permissions and use the voice room config so the SDK does not create a camera track.
 
 ```kotlin
 val rtc = RtcServiceSdk(
     context = this,
-    config = RtcServiceSdk.Config.audioRoom(
+    config = RtcServiceSdk.Config.voiceRoom(
         signalingUrl = "https://funint.online",
         accessToken = tokenFromYourBackend,
         roomId = "voice-room-1"
@@ -355,6 +398,282 @@ curl -X POST https://funint.online/client/rtc/token \
   }'
 ```
 
+## Start A Group Voice Chat
+
+For multi-person voice rooms, issue a `group_voice` token. This keeps the
+session audio-only while allowing more than two participants.
+
+```kotlin
+val session = RtcDashboardSession.startGroupVoiceChat(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "group-voice-room-1",
+    listener = listener
+)
+```
+
+Manual SDK setup uses the same canonical mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.groupVoiceChat(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "group-voice-room-1"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoin()
+```
+
+Token request example:
+
+```bash
+curl -X POST https://funint.online/client/rtc/token \
+  -H "Authorization: Bearer CLIENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "external_user_id": "speaker-123",
+    "room_id": "group-voice-room-1",
+    "role": "publisher",
+    "rtc_mode": "group_voice",
+    "permissions": ["join", "publish_audio", "chat", "signal"]
+  }'
+```
+
+## Start A One-To-One Voice Call
+
+For private voice calls, issue a `voice_call` token. The backend keeps this room
+to two participants and two microphone seats.
+
+```kotlin
+val session = RtcDashboardSession.startOneToOneVoiceCall(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "call-user-a-user-b",
+    listener = listener
+)
+```
+
+Manual SDK setup uses the same mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.voiceCall(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "call-user-a-user-b"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoin()
+```
+
+## Start A One-To-One Video Call With Beauty Filter
+
+For private video calls, issue a `video_call` token. The backend keeps this room
+to two participants and the SDK requests microphone plus camera permissions.
+
+```kotlin
+val session = RtcDashboardSession.startOneToOneVideoCall(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "call-user-a-user-b",
+    listener = listener,
+    initialEffects = RtcServiceSdk.VideoEffects.natural().toJson()
+)
+
+session.applyLiveBeautyPreset("natural")
+session.setBeautyLevels(beautyLevel = 65, smoothingLevel = 55, whiteningLevel = 35)
+session.setVideoFilter("soft")
+```
+
+Manual SDK setup uses the same mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.oneToOneVideoCall(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "call-user-a-user-b"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoinOneToOneVideoCall(
+    initialEffects = RtcServiceSdk.VideoEffects.natural().toJson()
+)
+```
+
+## Start A Solo Video Live Room
+
+For a single-host live broadcast room, issue a `solo_live` token. Hosts usually
+publish microphone and camera tracks and can apply the same beauty/filter state
+used by other video modes.
+
+```kotlin
+val session = RtcDashboardSession.startSoloVideoLive(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "host-user-a-live",
+    listener = listener,
+    initialEffects = RtcServiceSdk.VideoEffects.glam().toJson()
+)
+
+session.applyLiveBeautyPreset("glam")
+session.setBeautyLevels(beautyLevel = 75, smoothingLevel = 65, whiteningLevel = 45)
+```
+
+Manual SDK setup uses the same mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.soloVideoLive(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "host-user-a-live"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoinSoloVideoLive(
+    initialEffects = RtcServiceSdk.VideoEffects.glam().toJson()
+)
+```
+
+## Start A Normal Group Video Chat
+
+For multi-person video rooms, issue a `group_video` token. The SDK starts local
+microphone and camera tracks and creates one peer connection per remote
+participant.
+
+```kotlin
+val session = RtcDashboardSession.startGroupVideoChat(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "group-video-room-1",
+    listener = listener
+)
+```
+
+Manual SDK setup uses the same canonical mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.groupVideoChat(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "group-video-room-1"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoin()
+```
+
+Token request example:
+
+```bash
+curl -X POST https://funint.online/client/rtc/token \
+  -H "Authorization: Bearer CLIENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "external_user_id": "viewer-123",
+    "room_id": "group-video-room-1",
+    "role": "publisher",
+    "rtc_mode": "group_video",
+    "permissions": ["join", "publish_audio", "publish_video", "screen_share", "chat", "signal"]
+  }'
+```
+
+## Start A Live Video PK Room
+
+For host-versus-host video PK rooms, issue a `live_pk` token. Hosts that update
+PK state need `live_control` permission.
+
+```kotlin
+val session = RtcDashboardSession.startLiveVideoPk(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "pk-room-1",
+    listener = listener
+)
+
+session.startLivePk(opponentUserId = "user-b")
+session.updateLivePkScore(hostScore = 120, opponentScore = 100)
+session.endLivePk()
+```
+
+Manual SDK setup uses the same canonical mode:
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.liveVideoPk(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "pk-room-1"
+    ),
+    listener = listener
+)
+
+rtc.connectAndJoinLivePkRoom()
+```
+
+Token request example:
+
+```bash
+curl -X POST https://funint.online/client/rtc/token \
+  -H "Authorization: Bearer CLIENT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "external_user_id": "host-123",
+    "room_id": "pk-room-1",
+    "role": "host",
+    "rtc_mode": "live_pk",
+    "permissions": ["join", "publish_audio", "publish_video", "screen_share", "chat", "signal", "live_control"]
+  }'
+```
+
+## Start A YouTube Voice Room
+
+For YouTube voice rooms, render the YouTube player in the host app and use the SDK to
+sync playback state through signaling. The room stays audio-only for RTC media
+and does not request camera permission.
+
+```kotlin
+val rtc = RtcServiceSdk(
+    context = this,
+    config = RtcServiceSdk.Config.voiceRoomWithYoutube(
+        signalingUrl = "https://funint.online",
+        accessToken = tokenFromYourBackend,
+        roomId = "watch-room-1"
+    ),
+    listener = object : RtcServiceSdk.Listener {
+        override fun onYoutubeStateChanged(state: org.json.JSONObject) {
+            // Apply videoId/videoUrl, playbackState, and positionSeconds to your player.
+        }
+
+        override fun onYoutubeError(message: String) {
+            // Show or log the YouTube sync error.
+        }
+    }
+)
+
+rtc.connectAndJoin()
+rtc.selectYoutubeVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", title = "Room video")
+rtc.playYoutube(positionSeconds = 0.0)
+rtc.pauseYoutube(positionSeconds = 12.5)
+rtc.seekYoutube(positionSeconds = 45.0)
+```
+
 ## Common Controls
 
 ```kotlin
@@ -365,17 +684,61 @@ rtc?.setLocalVideoEnabled(false)
 rtc?.setLocalVideoEnabled(true)
 
 rtc?.setSpeakerphoneOn(true)
-rtc?.setNoiseCancellationEnabled(true)
+val noiseCancellationOn = rtc?.enableNoiseCancellation()
+val noiseCancellationOff = rtc?.disableNoiseCancellation()
+val noiseCancellationEnabled = rtc?.toggleNoiseCancellation()
+rtc?.setVoiceChangerPreset("robot")
+rtc?.clearVoiceEffects()
+
+rtc?.applyLiveBeautyPreset("natural")
+rtc?.applyVideoEffectPreset("cute")
+val effectCatalog = rtc?.getVideoEffectCatalog()
+rtc?.setBeautyEnabled(true, beautyLevel = 65)
+rtc?.setBeautyLevels(beautyLevel = 65, smoothingLevel = 55, whiteningLevel = 35)
+rtc?.setVideoFilter("soft")
+rtc?.setAiFilter("portrait")
+rtc?.setSticker("cat_ears", intensity = 100)
+rtc?.setFaceDetectionOptions(enabled = true, landmarksEnabled = true, minConfidence = 0.65)
+rtc?.setBeautyMakeup(
+    lipstick = "rose",
+    blush = "peach",
+    eyeliner = "soft",
+    eyeshadow = "champagne",
+    contour = "soft",
+    intensity = 85
+)
+rtc?.clearVideoEffects()
 
 rtc?.sendMessage("Hello")
+rtc?.replyToMessage("msg-id", "Reply")
+rtc?.sendComment("Nice stream")
+rtc?.sendVoiceMessage("https://cdn.example/voice.webm", durationSeconds = 3.5, mimeType = "audio/webm")
+rtc?.sendImageMessage("https://cdn.example/photo.webp", caption = "Look", mimeType = "image/webp")
+rtc?.requestMessageHistory(limit = 50)
+rtc?.unsendMessage("msg-id")
+rtc?.deleteMessage("msg-id", forMe = true)
+rtc?.sendGift(
+    giftId = "rose",
+    name = "Rose",
+    assetUrl = "https://cdn.example/rose.svga",
+    assetType = "svga",
+    quantity = 1
+)
 rtc?.leaveRoom()
 ```
 
-For screen share, the host app must request Android `MediaProjection` permission, then pass the result data into the SDK:
+For screen share, issue a `screen_share` token and have the host app request Android `MediaProjection` permission, then pass the result data into the SDK:
 
 ```kotlin
-rtc?.startScreenShare(resultData, mediaProjectionCallback)
-rtc?.stopScreenShare()
+val session = RtcDashboardSession.startScreenShareRoom(
+    context = this,
+    accessToken = tokenFromYourBackend,
+    roomId = "screen-share-room-1",
+    listener = listener
+)
+
+session.startScreenShare(resultData, mediaProjectionCallback)
+session.stopScreenShare()
 ```
 
 The token must include `screen_share` permission for screen sharing.

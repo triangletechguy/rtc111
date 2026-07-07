@@ -1,0 +1,120 @@
+funint.online {
+	encode gzip
+	header {
+		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self)"
+	}
+
+	root * /var/www/funint-dashboard
+
+	handle /api/* {
+		uri strip_prefix /api
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /client/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/apps* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/session* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/profile* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/billing/companies* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/billing/packages* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/monitoring* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin/sdk-downloads* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin-dashboard {
+		redir * /admin 302
+	}
+
+	handle /admin-dashboard/* {
+		redir * /admin 302
+	}
+
+	handle /cloud/index.html {
+		redir * /admin 302
+	}
+
+	handle /cloud/super-admin-dashboard.html {
+		redir * /admin 302
+	}
+
+	@cloudHtml path_regexp cloudHtml ^/cloud/(.*)\.html$
+	handle @cloudHtml {
+		redir * /admin/{re.cloudHtml.1} 302
+	}
+
+	handle /sdk-downloads* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /rtc-token {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /socket.io/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /health {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /admin {
+		header Cache-Control "no-cache"
+		rewrite * /index.html
+		file_server
+	}
+
+	handle /admin/* {
+		header Cache-Control "no-cache"
+		rewrite * /index.html
+		file_server
+	}
+
+	handle /cloud/assets/img/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle /cloud/assets/* {
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	handle /assets/img/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle /assets/* {
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -2,7 +2,7 @@ group = "com.rtcone.flutter"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    val kotlinVersion = "2.3.20"
+    val kotlinVersion = "2.2.20"
 
     repositories {
         google()
@@ -10,46 +10,44 @@ buildscript {
     }
 
     dependencies {
-        classpath("com.android.tools.build:gradle:9.0.1")
+        classpath("com.android.tools.build:gradle:8.11.1")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion")
     }
 }
 
+val androidSdkAar = file("libs/android-sdk-4.2.1.aar")
+
 allprojects {
     repositories {
-        maven {
-            url = uri("local-maven")
-        }
         google()
         mavenCentral()
+        flatDir {
+            dirs(androidSdkAar.parentFile)
+        }
     }
-}
-
-val rtcLocalMavenRepository = uri("local-maven")
-
-rootProject.allprojects {
-    repositories {
-        maven {
-            url = rtcLocalMavenRepository
+    configurations.configureEach {
+        resolutionStrategy.eachDependency {
+            when ("${requested.group}:${requested.name}") {
+                "org.jetbrains.kotlin:kotlin-stdlib-jdk8" -> useVersion("2.2.0")
+                "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm" -> useVersion("1.8.0")
+                "androidx.customview:customview" -> useVersion("1.1.0")
+            }
         }
     }
 }
 
 repositories {
-    maven {
-        url = rtcLocalMavenRepository
-    }
     google()
     mavenCentral()
+    flatDir {
+        dirs(androidSdkAar.parentFile)
+    }
 }
 
-plugins {
-    id("com.android.library")
-}
-
+apply(plugin = "com.android.library")
 apply(plugin = "org.jetbrains.kotlin.android")
 
-android {
+extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
     namespace = "com.rtcone.flutter"
     compileSdk = 36
 
@@ -58,28 +56,40 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    sourceSets {
-        getByName("main") {
-            java.srcDirs("src/main/kotlin")
-        }
-    }
-
     defaultConfig {
         minSdk = 23
     }
 }
 
-kotlin {
+extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension>("kotlin") {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
+tasks.matching { task ->
+    task.name.startsWith("extract") && task.name.endsWith("Annotations")
+}.configureEach {
+    enabled = false
+}
+
+listOf("debug", "release").forEach { variantName ->
+    val capitalizedVariant = variantName.replaceFirstChar { it.uppercase() }
+    val typedefFile = layout.buildDirectory
+        .file("intermediates/annotations_typedef_file/$variantName/extract${capitalizedVariant}Annotations/typedefs.txt")
+        .get()
+        .asFile
+
+    typedefFile.parentFile.mkdirs()
+    if (!typedefFile.exists()) {
+        typedefFile.writeText("")
+    }
+}
+
 dependencies {
-    implementation("com.rtcone:rtc-default-sdk:0.1.0")
-    implementation("io.github.webrtc-sdk:android:144.7559.09")
-    implementation("io.socket:socket.io-client:2.1.2") {
+    add("api", mapOf("name" to androidSdkAar.nameWithoutExtension, "ext" to "aar"))
+    add("implementation", "io.socket:socket.io-client:2.1.2") {
         exclude(group = "org.json", module = "json")
     }
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    add("implementation", "com.squareup.okhttp3:okhttp:4.12.0")
 }

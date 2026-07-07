@@ -1,0 +1,20 @@
+name: funint_rtc_module
+description: Reusable high-level Flutter module for Funint.online RTC mobile app integrations.
+version: 0.1.1
+publish_to: "none"
+
+environment:
+  sdk: ^3.12.2
+  flutter: ">=3.3.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.6.0
+  rtc_flutter_sdk:
+    path: ../rtc_flutter_sdk
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

@@ -3,11 +3,11 @@
 Local RTC service platform with:
 
 - Express API for client verification, user sync, room creation, RTC token issuing, session start, session end, and usage billing.
-- Admin API for creating RTC projects, issuing App ID/App Key plus backend server secrets, and viewing company-wise used-minute billing.
+- Admin API for creating company apps, issuing App ID/App Key credentials, assigning company minute packages, and viewing company-wise used-minute billing.
 - Socket.IO signaling for authenticated WebRTC peers.
 - In-memory RTC project, server secret, room, participant, media, and session state for local development.
-- Browser SDK and admin dashboard for generating RTC access tokens by app name, viewing company billing, and checking RTC API connection status.
-- Android WebRTC SDK wrapper for connect, join, leave, one-to-one voice/video calls, group voice/video chat, solo live, live PK state, MediaProjection screen share, chat/messages/comments with replies and AI filtering, voice/image messages, gifts, room/admin/moderation settings, video effects/beauty/stickers/makeup state, mute audio, noise cancellation, toggle video, speakerphone, signaling, security events, and stream callbacks.
+- Browser SDK and admin dashboard for creating company apps, selecting company billing packages, viewing company billing, and checking RTC API connection status.
+- Android WebRTC SDK wrapper for connect, join, leave, one-to-one voice/video calls, group voice/video chat, solo live, live PK state, MediaProjection screen share, chat/messages/comments with replies and AI filtering, voice/image messages, gifts, room/admin/moderation settings, video effects, AI filters, stickers, face detection, beauty/makeup state, mute audio, noise cancellation, toggle video, speakerphone, signaling, security events, and stream callbacks.
 
 ## Run Backend
 
@@ -31,16 +31,16 @@ For real deployments set `RTC_ADMIN_KEY`, `RTC_APP_KEY`, `RTC_API_KEY`, `RTC_TOK
 
 ## Client App Integration
 
-Create an RTC project and server secret:
+Create a company app and assign its minute package:
 
 ```bash
 curl -X POST https://funint.online/admin/apps \
   -H "Authorization: Bearer RTC_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name":"Client Android App","package_name":"com.client.app"}'
+  -d '{"company_name":"Acme Communications","name":"Client Android App","package_name":"com.client.app","billing_package_id":"growth"}'
 ```
 
-The response includes `app_id`, `app_key`, and a backend-only `server_secret`/`api_key`. The client app initializes the SDK with `app_id` and `app_key`, then asks the client's backend for a short-lived RTC token. The backend uses the server secret to call the RTC Platform token API. Mobile and browser apps should never receive the server secret.
+The dashboard handoff shows the app-facing SDK credentials: `app_id` and `app_key`. Billing is tracked at company level, so several apps created under the same `company_name` share the same used-minute package.
 
 Full client/API/Android flow: [docs/client-api.md](docs/client-api.md).
 Client API handoff guide: [docs/client-api-handoff.md](docs/client-api-handoff.md).
@@ -55,7 +55,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL to generate access tokens and review company-wise minute billing. Billing is calculated from RTC sessions; no payment gateway is connected.
+Open the Vite URL to create company apps, choose the company minute package, and review company-wise minute billing. Billing is calculated from RTC sessions; no payment gateway is connected.
 
 ## Client API
 
@@ -99,7 +99,7 @@ Supported endpoints:
 - `POST /client/rtc/session/end`
 - `GET /client/billing/usage`
 
-Billing endpoints report used seconds, used minutes, billable minutes, active sessions, estimated amount, and `payment_gateway: false`. Set `RTC_BILLING_RATE_PER_MINUTE` only if you want estimated currency totals.
+Billing endpoints report used seconds, used minutes, metered minutes, included package minutes, billable minutes, active sessions, estimated amount, and `payment_gateway: false`.
 
 Web SDK billing helpers:
 
